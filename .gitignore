@@ -2,18 +2,15 @@
 /apps/web/node_modules
 /node_modules/*
 *.log
-run.log
-logs/
-
-# Environment secrets — NEVER commit these
-.env
-.env.local
 *.env
 *.env.local
 *.env.development
 *.env.test
 *.env.production
-
-# Spring Boot local overrides
-application-local.yml
-application-local.yaml
+logs/equiphub-dev.log
+logs/equiphub-dev.log
+.env
+backend/api/.env
+run.log
+logs/
+backend/api/logs/
