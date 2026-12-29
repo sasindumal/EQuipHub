@@ -43,7 +43,7 @@ public class RequestController {
     // Bug fix #2: Whitelist of allowed sort fields to prevent PropertyReferenceException (500)
     // when an invalid field name is passed as a ?sortBy= query parameter.
     private static final Set<String> ALLOWED_SORT_FIELDS =
-            Set.of("createdAt", "updatedAt", "status", "requestDate", "requestType");
+            Set.of("createdAt", "updatedAt", "status", "requestType");
 
     // ─────────────────────────────────────────────────────────────
     //  RESPONSE HELPERS (matching EquipmentController pattern)

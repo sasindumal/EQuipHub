@@ -35,10 +35,11 @@ public class InspectionService {
     public List<InspectionResponseDTO> issueEquipment(IssueEquipmentDTO dto, UUID inspectorId) {
         Request request = findRequestOrThrow(dto.getRequestId());
 
-        // Validate: request must be APPROVED
-        if (request.getStatus() != Request.RequestStatus.APPROVED) {
+        // INUSE is allowed too: items may be collected over several visits
+        if (request.getStatus() != Request.RequestStatus.APPROVED
+                && request.getStatus() != Request.RequestStatus.INUSE) {
             throw new BadRequestException(
-                    "Can only issue equipment for APPROVED requests. Current: " + request.getStatus());
+                    "Can only issue equipment for APPROVED or INUSE requests. Current: " + request.getStatus());
         }
 
         User inspector = findUserOrThrow(inspectorId);
@@ -48,10 +49,10 @@ public class InspectionService {
             RequestItem item = findRequestItemOrThrow(itemDto.getRequestItemId());
             validateItemBelongsToRequest(item, request);
 
-            // Check: not already issued
-            if (item.getStatus() == RequestItem.ItemStatus.ISSUED) {
+            // Each item is handed over once
+            if (item.getStatus() != RequestItem.ItemStatus.APPROVED) {
                 throw new BadRequestException("Item " + itemDto.getRequestItemId() +
-                        " is already issued");
+                        " cannot be issued. Current: " + item.getStatus());
             }
 
             // Validate quantity
@@ -129,6 +130,13 @@ public class InspectionService {
                         " is not currently issued");
             }
 
+            int alreadyReturned = item.getQuantityReturned() != null ? item.getQuantityReturned() : 0;
+            int outstanding = item.getQuantityIssued() - alreadyReturned;
+            if (itemDto.getQuantityReturned() > outstanding) {
+                throw new BadRequestException("Only " + outstanding + " unit(s) of item " +
+                        itemDto.getRequestItemId() + " are still out");
+            }
+
             // Get pre-issuance condition for comparison
             Inspection preInspection = inspectionRepository
                     .findByRequestItemRequestItemIdAndInspectionType(
@@ -162,12 +170,13 @@ public class InspectionService {
                     .build();
             inspectionRepository.save(inspection);
 
-            // Update item: mark quantities returned and status
-            item.setQuantityReturned(itemDto.getQuantityReturned());
-            if (damaged) {
-                item.setStatus(RequestItem.ItemStatus.DAMAGED);
-            } else {
-                item.setStatus(RequestItem.ItemStatus.RETURNED);
+            // The item closes when its last unit is back; damage found on any visit counts
+            item.setQuantityReturned(alreadyReturned + itemDto.getQuantityReturned());
+            if (itemDto.getQuantityReturned() == outstanding) {
+                boolean everDamaged = inspectionRepository
+                        .findByRequestItemRequestItemIdOrderByInspectedAtDesc(item.getRequestItemId()).stream()
+                        .anyMatch(i -> i.getDamageLevel() != null && i.getDamageLevel() > 0);
+                item.setStatus(everDamaged ? RequestItem.ItemStatus.DAMAGED : RequestItem.ItemStatus.RETURNED);
             }
             requestItemRepository.save(item);
 
@@ -346,7 +355,7 @@ public class InspectionService {
 
     private boolean allUnitsIssued(Equipment equipment) {
         int total = equipment.getTotalQuantity() != null ? equipment.getTotalQuantity() : 1;
-        return requestItemRepository.sumIssuedQuantity(equipment.getEquipmentId()) >= total;
+        return requestItemRepository.sumOutstandingQuantity(equipment.getEquipmentId()) >= total;
     }
 
     private void createDamagePenalty(Request request, RequestItem item,

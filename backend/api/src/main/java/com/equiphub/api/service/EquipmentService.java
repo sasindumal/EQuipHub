@@ -1,5 +1,6 @@
 package com.equiphub.api.service;
 
+import com.equiphub.api.repository.RequestItemRepository;
 import com.equiphub.api.exception.BadRequestException;
 import com.equiphub.api.exception.ResourceNotFoundException;
 import com.equiphub.api.dto.equipment.*;
@@ -28,6 +29,7 @@ public class EquipmentService {
     private final EquipmentRepository         equipmentRepository;
     private final DepartmentRepository        departmentRepository;
     private final EquipmentCategoryRepository categoryRepository;
+    private final RequestItemRepository       requestItemRepository;
 
     private static final int CONDITION_EXCELLENT = 85;
     private static final int CONDITION_GOOD      = 65;
@@ -275,6 +277,11 @@ public class EquipmentService {
                 || e.getStatus() == Equipment.EquipmentStatus.RESERVED) {
             throw new BadRequestException("Cannot retire equipment that is currently " + e.getStatus() +
                                        ". Update status first.");
+        }
+
+        int out = requestItemRepository.sumOutstandingQuantity(equipmentId);
+        if (out > 0) {
+            throw new BadRequestException("Cannot retire equipment while " + out + " unit(s) are still out");
         }
 
         e.setRetired(true);

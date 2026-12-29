@@ -1,5 +1,10 @@
 package com.equiphub.api.service;
 
+import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.ThreadLocalRandom;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.hibernate.exception.ConstraintViolationException;
+import jakarta.persistence.EntityManager;
 import com.equiphub.api.exception.BadRequestException;
 import com.equiphub.api.exception.ResourceNotFoundException;
 import com.equiphub.api.dto.request.*;
@@ -32,6 +37,11 @@ public class RequestService {
     private final EquipmentRepository       equipmentRepository;
     private final ApprovalService           approvalService;
     private final PenaltyService            penaltyService;
+    private final EntityManager             entityManager;
+    private final TransactionTemplate       transactionTemplate;
+
+    private static final int MAX_ID_ATTEMPTS = 20;
+    private final Object creationLock = new Object();
 
     // Active statuses for overlap detection
     private static final List<Request.RequestStatus> ACTIVE_STATUSES = List.of(
@@ -63,8 +73,28 @@ public class RequestService {
     // ──────────────────────────────────────────────────────────────
     //  CREATE REQUEST
     // ──────────────────────────────────────────────────────────────
-    @Transactional
     public RequestResponseDTO createRequest(CreateRequestDTO dto, UUID submitterId) {
+        // Simultaneous callers would pick the same next ID, so this server creates one request at a
+        // time. If another server takes the ID first, start again in a new transaction.
+        for (int attempt = 1; ; attempt++) {
+            try {
+                synchronized (creationLock) {
+                    return transactionTemplate.execute(status -> createRequestOnce(dto, submitterId));
+                }
+            } catch (RequestIdTakenException ex) {
+                if (attempt == MAX_ID_ATTEMPTS) throw ex;
+                LockSupport.parkNanos(ThreadLocalRandom.current().nextLong(1_000_000, 40_000_000));
+            }
+        }
+    }
+
+    private static class RequestIdTakenException extends RuntimeException {
+        RequestIdTakenException(String requestId, Throwable cause) {
+            super("Request ID already taken: " + requestId, cause);
+        }
+    }
+
+    private RequestResponseDTO createRequestOnce(CreateRequestDTO dto, UUID submitterId) {
         if (!dto.getToDateTime().isAfter(dto.getFromDateTime())) {
             throw new BadRequestException("End date must be after start date");
         }
@@ -80,10 +110,7 @@ public class RequestService {
         Department department = departmentRepository.findById(dto.getDepartmentId())
                 .orElseThrow(() -> new ResourceNotFoundException("Department not found: " + dto.getDepartmentId()));
 
-        if (Boolean.TRUE.equals(dto.getIsEmergency())
-                && (dto.getEmergencyJustification() == null || dto.getEmergencyJustification().isBlank())) {
-            throw new BadRequestException("Emergency justification is required for emergency requests");
-        }
+        requireEmergencyJustification(dto.getIsEmergency(), dto.getEmergencyJustification());
 
         Course course = null;
         if (dto.getCourseId() != null && !dto.getCourseId().isBlank()) {
@@ -127,12 +154,18 @@ public class RequestService {
                 .maxExtensions(2)
                 .build();
 
-        Request savedRequest = requestRepository.save(request);
+        // Not save(): with a preset ID that merges, and would overwrite a request that took the ID first
+        try {
+            entityManager.persist(request);
+            entityManager.flush();
+        } catch (ConstraintViolationException ex) {
+            throw new RequestIdTakenException(requestId, ex);
+        }
         log.info("[REQUEST_CREATE] {} type={} by student={} submitter={}",
                 requestId, dto.getRequestType(), student.getEmail(), submitter.getEmail());
 
-        List<RequestItem> savedItems = createRequestItems(savedRequest, dto.getItems());
-        return mapToResponse(savedRequest, savedItems, Collections.emptyList());
+        List<RequestItem> savedItems = createRequestItems(request, dto.getItems());
+        return mapToResponse(request, savedItems, Collections.emptyList());
     }
 
     // ──────────────────────────────────────────────────────────────
@@ -140,6 +173,7 @@ public class RequestService {
     // ──────────────────────────────────────────────────────────────
     @Transactional
     public RequestResponseDTO submitRequest(String requestId, UUID submitterId) {
+        equipmentRepository.lockByRequestId(requestId); // first, so everything read below is current
         Request request = findRequest(requestId);
 
         if (request.getStatus() != Request.RequestStatus.DRAFT) {
@@ -267,9 +301,12 @@ public class RequestService {
             request.setInstructor(instructor);
         }
 
+        requireEmergencyJustification(request.getEmergency(), request.getEmergencyJustification());
+
         List<RequestItem> items;
         if (dto.getItems() != null && !dto.getItems().isEmpty()) {
             requestItemRepository.deleteByRequestRequestId(requestId);
+            requestItemRepository.flush(); // Hibernate would otherwise insert the new items before deleting
             items = createRequestItems(request, dto.getItems());
         } else {
             items = requestItemRepository.findByRequestRequestId(requestId);
@@ -387,6 +424,12 @@ public class RequestService {
                 .orElseThrow(() -> new ResourceNotFoundException("Request not found: " + requestId));
     }
 
+    private void requireEmergencyJustification(Boolean emergency, String justification) {
+        if (Boolean.TRUE.equals(emergency) && (justification == null || justification.isBlank())) {
+            throw new BadRequestException("Emergency justification is required for emergency requests");
+        }
+    }
+
     private void requireBorrowingAllowed(User student) {
         if (!penaltyService.canStudentBorrow(student.getUserId())) {
             throw new BadRequestException(
@@ -434,8 +477,8 @@ public class RequestService {
      * Available quantity is computed as:
      *   equipment.totalQuantity  −  sum(quantityRequested from active overlapping items)
      *
-     * This is safe against concurrent submissions because the check runs inside
-     * the same @Transactional as the status transition in submitRequest().
+     * This is safe against concurrent submissions because submitRequest() locks the
+     * equipment rows until its status change is committed.
      *
      * @param equipment  the equipment entity to validate
      * @param item       the RequestItem carrying the requested quantity
@@ -474,9 +517,17 @@ public class RequestService {
 
     private List<RequestItem> createRequestItems(Request request, List<RequestItemDTO> itemDTOs) {
         List<RequestItem> items = new ArrayList<>();
+        Set<UUID> listed = new HashSet<>();
         for (RequestItemDTO dto : itemDTOs) {
             Equipment equipment = equipmentRepository.findById(dto.getEquipmentId())
                     .orElseThrow(() -> new ResourceNotFoundException("Equipment not found: " + dto.getEquipmentId()));
+
+            if (!listed.add(equipment.getEquipmentId())) {
+                throw new BadRequestException("'" + equipment.getName() + "' is listed more than once");
+            }
+            if (!equipment.getDepartment().getDepartmentId().equals(request.getDepartment().getDepartmentId())) {
+                throw new BadRequestException("'" + equipment.getName() + "' belongs to another department");
+            }
 
             RequestItem item = RequestItem.builder()
                     .request(request)
