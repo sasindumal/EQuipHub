@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static com.equiphub.api.model.User.Role.*;
@@ -188,5 +189,32 @@ class AccessControlTest extends ApiIntegrationTest {
         post(system, base + "/reset", null).andExpect(status().isOk());
         get(system, "/admin/configurations").andExpect(status().isOk());
         get(admin, "/admin/config").andExpect(status().isForbidden());
+    }
+
+    // ── User directory ───────────────────────────────────────────
+
+    @Test
+    void userLookupsAreLimitedToTheCallersDepartment() throws Exception {
+        User outsider = user(STUDENT, otherDept);
+        User newcomer = user(STUDENT, null);
+        User system = user(SYSTEMADMIN, null);
+        User lecturer = user(LECTURER, dept);
+
+        assertThat(found(lecturer, "/users/search?keyword=student.")).contains(student.getEmail())
+                .doesNotContain(outsider.getEmail(), newcomer.getEmail());
+        assertThat(found(admin, "/users/search?keyword=student.")).contains(student.getEmail(), newcomer.getEmail())
+                .doesNotContain(outsider.getEmail());
+        assertThat(found(admin, "/users/role/STUDENT")).contains(student.getEmail(), newcomer.getEmail())
+                .doesNotContain(outsider.getEmail());
+        assertThat(found(system, "/users/search?keyword=student.")).contains(student.getEmail(), outsider.getEmail());
+
+        get(lecturer, "/users/" + outsider.getUserId()).andExpect(status().isForbidden());
+        get(admin, "/users/" + system.getUserId()).andExpect(status().isForbidden());
+        get(lecturer, "/users/" + student.getUserId()).andExpect(status().isOk());
+        get(lecturer, "/users/" + lecturer.getUserId()).andExpect(status().isOk());
+    }
+
+    private List<String> found(User as, String path) throws Exception {
+        return read(get(as, path).andExpect(status().isOk())).findValuesAsText("email");
     }
 }

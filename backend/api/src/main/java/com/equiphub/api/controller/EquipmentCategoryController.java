@@ -1,5 +1,7 @@
 package com.equiphub.api.controller;
 
+import com.equiphub.api.service.AuditService;
+import com.equiphub.api.model.AuditLog.AuditAction;
 import com.equiphub.api.model.EquipmentCategory;
 import com.equiphub.api.repository.EquipmentCategoryRepository;
 import io.swagger.v3.oas.annotations.Operation;
@@ -32,6 +34,7 @@ import java.util.stream.Collectors;
 public class EquipmentCategoryController {
 
     private final EquipmentCategoryRepository categoryRepository;
+    private final AuditService auditService;
 
     // ────────────────────────────────────────────────────────────
     //  Inner DTO — keeps the controller self-contained
@@ -115,6 +118,7 @@ public class EquipmentCategoryController {
                 .typicalReplacementCost(req.getTypicalReplacementCost())
                 .build()
         );
+        auditService.record(AuditAction.CREATE, "EquipmentCategory", saved.getCategoryId(), Map.of("name", saved.getName()));
 
         response.put("success",   true);
         response.put("message",   "Category '" + saved.getName() + "' created successfully");
@@ -153,6 +157,7 @@ public class EquipmentCategoryController {
                     if (req.getTypicalReplacementCost() != null) existing.setTypicalReplacementCost(req.getTypicalReplacementCost());
 
                     EquipmentCategory updated = categoryRepository.save(existing);
+                    auditService.record(AuditAction.UPDATE, "EquipmentCategory", id, Map.of("name", updated.getName()));
                     response.put("success",   true);
                     response.put("message",   "Category updated successfully");
                     response.put("timestamp", LocalDateTime.now());

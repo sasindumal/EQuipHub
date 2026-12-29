@@ -115,6 +115,9 @@ spring:
 # ========== SERVER CONFIGURATION ==========
 server:
   port: ${SERVER_PORT:8080}
+  # Take the client address from X-Forwarded-For, but only when a proxy on a private
+  # network sent the request. Without it, everyone behind the proxy shares one rate limit.
+  forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:native}
   servlet:
     context-path: /api/v1
   error:
@@ -188,6 +191,10 @@ app:
   description: Equipment Request Management System for Computer Engineering & EEE Departments
   base-url: ${APP_BASE_URL:http://localhost:8080}
   frontend-url: ${FRONTEND_URL:http://localhost:3000}
+  rate-limit:
+    # Failed logins, and separately account requests (register, codes, password resets),
+    # allowed from one address in 15 minutes. Raise it if a whole campus shares one address.
+    per-address: ${RATE_LIMIT_PER_ADDRESS:200}
   # First system admin, created at startup if both are set and the account does not exist
   first-admin:
     email: ${FIRST_ADMIN_EMAIL:}

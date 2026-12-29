@@ -1,5 +1,6 @@
 package com.equiphub.api.service;
 
+import com.equiphub.api.model.AuditLog.AuditAction;
 import com.equiphub.api.repository.RequestItemRepository;
 import com.equiphub.api.exception.BadRequestException;
 import com.equiphub.api.exception.ResourceNotFoundException;
@@ -30,6 +31,7 @@ public class EquipmentService {
     private final DepartmentRepository        departmentRepository;
     private final EquipmentCategoryRepository categoryRepository;
     private final RequestItemRepository       requestItemRepository;
+    private final AuditService auditService;
 
     private static final int CONDITION_EXCELLENT = 85;
     private static final int CONDITION_GOOD      = 65;
@@ -93,6 +95,7 @@ public class EquipmentService {
                 .build();
 
         Equipment saved = equipmentRepository.save(equipment);
+        auditService.record(AuditAction.CREATE, "Equipment", saved.getEquipmentId(), Map.of("name", saved.getName()));
         log.info("[EQUIP_CREATE] {} '{}' added to dept {} by {}",
                 saved.getEquipmentId(), saved.getName(), dept.getCode(), createdBy);
         return mapToResponse(saved);
@@ -223,6 +226,8 @@ public class EquipmentService {
         if (req.getTotalQuantity() != null) e.setTotalQuantity(req.getTotalQuantity());
 
         Equipment updated = equipmentRepository.save(e);
+        auditService.record(AuditAction.UPDATE, "Equipment", equipmentId, Map.of("name", updated.getName(),
+                "totalQuantity", String.valueOf(updated.getTotalQuantity())));
         log.info("[EQUIP_UPDATE] {} updated by {}", equipmentId, updatedBy);
         return mapToResponse(updated);
     }
@@ -259,6 +264,7 @@ public class EquipmentService {
         }
 
         Equipment updated = equipmentRepository.save(e);
+        auditService.record(AuditAction.UPDATE, "Equipment", equipmentId, Map.of("from", oldStatus, "to", req.getStatus()));
         log.info("[EQUIP_STATUS] {} status {} -> {} by {}", equipmentId, oldStatus, req.getStatus(), updatedBy);
         return mapToResponse(updated);
     }
@@ -289,6 +295,7 @@ public class EquipmentService {
         e.setConditionNotes("RETIRED: " + (reason != null ? reason : "No reason provided"));
 
         Equipment updated = equipmentRepository.save(e);
+        auditService.record(AuditAction.DELETE, "Equipment", equipmentId, Map.of("reason", String.valueOf(reason)));
         log.warn("[EQUIP_RETIRE] {} retired by {} — reason: {}", equipmentId, retiredBy, reason);
         return mapToResponse(updated);
     }

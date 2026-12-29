@@ -1,5 +1,7 @@
 package com.equiphub.api.repository;
 
+import org.springframework.data.jpa.repository.Lock;
+import jakarta.persistence.LockModeType;
 import com.equiphub.api.model.Request;
 import com.equiphub.api.model.Request.RequestStatus;
 import com.equiphub.api.model.Request.RequestType;
@@ -19,6 +21,23 @@ import java.util.UUID;
 
 @Repository
 public interface RequestRepository extends JpaRepository<Request, String> {
+
+    /** Reads a request for a change of status. Other such changes wait until this one is committed. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT r FROM Request r WHERE r.requestId = :requestId")
+    Optional<Request> lockById(@Param("requestId") String requestId);
+
+    // ── Deadlines ────────────────────────────────────────────────
+    @Query("SELECT r.requestId FROM Request r WHERE r.status = 'INUSE' AND r.toDateTime < :now")
+    List<String> findIdsInUsePastReturnDate(@Param("now") LocalDateTime now);
+
+    /** Research still waiting for its supervisor and not escalated since it was submitted. */
+    @Query("SELECT r.requestId FROM Request r " +
+           "WHERE r.requestType = 'RESEARCH' AND r.status IN ('PENDINGAPPROVAL', 'PENDINGRECOMMENDATION') " +
+           "AND r.submittedAt < :submittedBefore " +
+           "AND NOT EXISTS (SELECT 1 FROM RequestApproval a WHERE a.request = r " +
+           "                AND a.decision = 'ESCALATED' AND a.decidedAt >= r.submittedAt)")
+    List<String> findIdsOfUnansweredResearch(@Param("submittedBefore") LocalDateTime submittedBefore);
 
     // ── Find by student ──────────────────────────────────────────
     Page<Request> findByStudentUserId(UUID studentId, Pageable pageable);
@@ -130,22 +149,27 @@ public interface RequestRepository extends JpaRepository<Request, String> {
             @Param("toDateTime") LocalDateTime toDateTime);
 
     /**
-     * Bug-3 fix: sum of quantityRequested across ALL active overlapping requests
-     * for a given piece of equipment in the requested time window.
+     * Units of a piece of equipment that active requests hold in the given time window.
      * Used to compute availableQuantity = totalQuantity - committedQuantity.
+     * Returned units are free again. Units kept past their return date are held for
+     * any later window, because nobody knows when they will come back.
      */
-    @Query("SELECT COALESCE(SUM(ri.quantityRequested), 0) " +
+    @Query("SELECT COALESCE(SUM(" +
+           "  CASE WHEN ri.status = 'ISSUED' THEN ri.quantityIssued - COALESCE(ri.quantityReturned, 0) " +
+           "       ELSE COALESCE(ri.quantityApproved, ri.quantityRequested) END), 0) " +
            "FROM RequestItem ri " +
            "JOIN ri.request r " +
            "WHERE ri.equipment.equipmentId = :equipmentId " +
            "AND r.status IN :activeStatuses " +
+           "AND ri.status IN ('PENDING', 'APPROVED', 'ISSUED') " +
            "AND r.fromDateTime < :toDateTime " +
-           "AND r.toDateTime > :fromDateTime")
+           "AND (r.toDateTime > :fromDateTime OR (ri.status = 'ISSUED' AND r.toDateTime < :now))")
     int sumCommittedQuantity(
             @Param("equipmentId") UUID equipmentId,
             @Param("activeStatuses") List<Request.RequestStatus> activeStatuses,
             @Param("fromDateTime") LocalDateTime fromDateTime,
-            @Param("toDateTime") LocalDateTime toDateTime);
+            @Param("toDateTime") LocalDateTime toDateTime,
+            @Param("now") LocalDateTime now);
 
     @Query("SELECT r " +
             "FROM Request r " +

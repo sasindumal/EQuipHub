@@ -1,5 +1,7 @@
 package com.equiphub.api.service;
 
+import java.util.Map;
+import com.equiphub.api.model.AuditLog.AuditAction;
 import com.equiphub.api.exception.BadRequestException;
 import com.equiphub.api.exception.ResourceNotFoundException;
 import com.equiphub.api.dto.department.CreateDepartmentRequest;
@@ -28,6 +30,7 @@ public class DepartmentService {
 
     private final DepartmentRepository departmentRepository;
     private final UserRepository userRepository;
+    private final AuditService auditService;
 
     // ─── CREATE ──────────────────────────────────────────────────────────────
 
@@ -50,6 +53,7 @@ public class DepartmentService {
                 .build();
 
         Department saved = departmentRepository.save(dept);
+        auditService.record(AuditAction.CREATE, "Department", saved.getDepartmentId(), Map.of("code", saved.getCode()));
         log.info("Department created: {} ({}) by {}", saved.getName(), saved.getCode(), createdBy);
         return mapToResponse(saved);
     }
@@ -114,6 +118,8 @@ public class DepartmentService {
         }
 
         Department updated = departmentRepository.save(dept);
+        auditService.record(AuditAction.UPDATE, "Department", departmentId, Map.of("name", updated.getName(),
+                "hodId", String.valueOf(updated.getHodId()), "adminId", String.valueOf(updated.getAdminId())));
         log.info("Department updated: {} by {}", updated.getCode(), updatedBy);
         return mapToResponse(updated);
     }
@@ -137,6 +143,7 @@ public class DepartmentService {
 
         dept.setIsActive(false);
         departmentRepository.save(dept);
+        auditService.record(AuditAction.DELETE, "Department", departmentId, Map.of("active", false));
         log.info("Department deactivated: {} by {}", dept.getCode(), deactivatedBy);
     }
 

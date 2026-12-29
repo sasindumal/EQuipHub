@@ -1,5 +1,8 @@
 package com.equiphub.api.service;
 
+import java.time.temporal.ChronoUnit;
+import java.time.LocalDate;
+import com.equiphub.api.model.AuditLog.AuditAction;
 import com.equiphub.api.dto.inspection.*;
 import com.equiphub.api.exception.BadRequestException;
 import com.equiphub.api.exception.ResourceNotFoundException;
@@ -27,19 +30,24 @@ public class InspectionService {
     private final UserRepository userRepository;
     private final PenaltyRepository penaltyRepository;
     private final NotificationService notificationService;
+    private final DepartmentConfigurationRepository configurationRepository;
+    private final AuditService auditService;
 
     // ═══════════════════════════════════════════════════════════
     //  1. ISSUE EQUIPMENT (Pre-issuance inspection + handover)
     //     TO performs: inspect → record condition → issue to student
     // ═══════════════════════════════════════════════════════════
     public List<InspectionResponseDTO> issueEquipment(IssueEquipmentDTO dto, UUID inspectorId) {
-        Request request = findRequestOrThrow(dto.getRequestId());
+        Request request = lockRequestOrThrow(dto.getRequestId());
 
         // INUSE is allowed too: items may be collected over several visits
         if (request.getStatus() != Request.RequestStatus.APPROVED
                 && request.getStatus() != Request.RequestStatus.INUSE) {
             throw new BadRequestException(
                     "Can only issue equipment for APPROVED or INUSE requests. Current: " + request.getStatus());
+        }
+        if (request.getToDateTime().isBefore(LocalDateTime.now())) {
+            throw new BadRequestException("The loan period of this request has already ended");
         }
 
         User inspector = findUserOrThrow(inspectorId);
@@ -95,6 +103,10 @@ public class InspectionService {
         // Update request status to INUSE
         request.setStatus(Request.RequestStatus.INUSE);
         requestRepository.save(request);
+        auditService.record(AuditAction.UPDATE, "Request", request.getRequestId(), Map.of("issued",
+                dto.getItems().stream().collect(Collectors.toMap(
+                        IssueEquipmentDTO.ItemIssue::getRequestItemId,
+                        IssueEquipmentDTO.ItemIssue::getQuantityToIssue, Integer::sum))));
         notificationService.notifyCheckout(request, results.stream()
                 .map(InspectionResponseDTO::getEquipmentName)
                 .collect(Collectors.joining(", ")));
@@ -110,12 +122,13 @@ public class InspectionService {
     //     TO receives equipment → inspects condition → records damage
     // ═══════════════════════════════════════════════════════════
     public List<InspectionResponseDTO> processReturn(ReturnInspectionDTO dto, UUID inspectorId) {
-        Request request = findRequestOrThrow(dto.getRequestId());
+        Request request = lockRequestOrThrow(dto.getRequestId());
 
-        // Validate: request must be INUSE
-        if (request.getStatus() != Request.RequestStatus.INUSE) {
+        // Validate: something must be out on loan
+        if (request.getStatus() != Request.RequestStatus.INUSE
+                && request.getStatus() != Request.RequestStatus.OVERDUE) {
             throw new BadRequestException(
-                    "Can only process returns for IN_USE requests. Current: " + request.getStatus());
+                    "Can only process returns for INUSE or OVERDUE requests. Current: " + request.getStatus());
         }
 
         User inspector = findUserOrThrow(inspectorId);
@@ -213,13 +226,19 @@ public class InspectionService {
                 .anyMatch(i -> i.getStatus() == RequestItem.ItemStatus.DAMAGED);
 
         if (allReturned) {
-            request.setStatus(anyDamage
+            boolean late = createLatePenalty(request);
+            request.setStatus(anyDamage || late
                     ? Request.RequestStatus.PENALTYASSESSED
                     : Request.RequestStatus.RETURNED);
             request.setReturnedAt(LocalDateTime.now());
             notificationService.notifyReturnCompleted(request, anyDamage);
         }
         requestRepository.save(request);
+        auditService.record(AuditAction.UPDATE, "Request", request.getRequestId(), Map.of(
+                "returned", dto.getItems().stream().collect(Collectors.toMap(
+                        ReturnInspectionDTO.ItemReturnInspection::getRequestItemId,
+                        ReturnInspectionDTO.ItemReturnInspection::getQuantityReturned, Integer::sum)),
+                "status", request.getStatus()));
 
         log.info("[EQUIPMENT_RETURNED] Request {} — {} items returned, damage={}",
                 dto.getRequestId(), dto.getItems().size(), anyDamage);
@@ -358,6 +377,43 @@ public class InspectionService {
         return requestItemRepository.sumOutstandingQuantity(equipment.getEquipmentId()) >= total;
     }
 
+    /**
+     * Proposes a penalty for a loan that ends late, for the HOD to confirm or waive.
+     * Counts calendar days, so returning at any time on the due date is not late.
+     */
+    private boolean createLatePenalty(Request request) {
+        int daysLate = (int) ChronoUnit.DAYS.between(request.getToDateTime().toLocalDate(), LocalDate.now());
+        int pointsPerDay = configurationRepository
+                .findByDepartmentDepartmentId(request.getDepartment().getDepartmentId())
+                .map(DepartmentConfiguration::getPenaltyRateLatePtsDay)
+                .orElse(DepartmentConfigurationService.DEFAULT_PENALTY_LATE_PTS_DAY);
+        if (daysLate <= 0 || pointsPerDay <= 0) return false;
+
+        // Staff may have raised one by hand while the equipment was still out
+        if (!penaltyRepository.existsByRequestRequestIdAndPenaltyType(
+                request.getRequestId(), Penalty.PenaltyType.LATERETURN)) {
+            Penalty penalty = penaltyRepository.save(Penalty.builder()
+                    .request(request)
+                    .student(request.getStudent())
+                    .penaltyType(Penalty.PenaltyType.LATERETURN)
+                    .points(daysLate * pointsPerDay)
+                    .reason("Returned " + daysLate + " day(s) late")
+                    .calculationDetailsJson(String.format(
+                            "{\"daysLate\":%d,\"pointsPerDay\":%d}", daysLate, pointsPerDay))
+                    .status(Penalty.PenaltyStatus.PENDING)
+                    .appealed(false)
+                    .build());
+            auditPenalty(penalty);
+        }
+        return true;
+    }
+
+    private void auditPenalty(Penalty penalty) {
+        auditService.record(AuditAction.CREATE, "Penalty", penalty.getPenaltyId(), Map.of(
+                "type", penalty.getPenaltyType(), "points", penalty.getPoints(),
+                "requestId", penalty.getRequest().getRequestId()));
+    }
+
     private void createDamagePenalty(Request request, RequestItem item,
                                      Inspection inspection,
                                      int condBefore, int condAfter, Integer damageLevel) {
@@ -381,6 +437,7 @@ public class InspectionService {
                 .status(Penalty.PenaltyStatus.PENDING)
                 .build();
         penaltyRepository.save(penalty);
+        auditPenalty(penalty);
 
         log.warn("[PENALTY_AUTO] {} points for student {} — {}",
                 points, request.getStudent().getEmail(), reason);
@@ -472,6 +529,11 @@ public class InspectionService {
             case com.equiphub.api.model.InspectionType.PREISSUANCE -> "Pre-Issuance Inspection";
             case com.equiphub.api.model.InspectionType.POSTRETURN -> "Post-Return Inspection";
         };
+    }
+
+    private Request lockRequestOrThrow(String requestId) {
+        return requestRepository.lockById(requestId)
+                .orElseThrow(() -> new ResourceNotFoundException("Request", "id", requestId));
     }
 
     private Request findRequestOrThrow(String requestId) {

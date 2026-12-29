@@ -122,13 +122,13 @@ public class RequestController {
     }
 
     // ═════════════════════════════════════════════════════════════
-    //  2. SUBMIT REQUEST (DRAFT → PENDING)
+    //  2. SUBMIT REQUEST (DRAFT or MODIFICATIONPROPOSED → PENDING)
     // ═════════════════════════════════════════════════════════════
     @PostMapping("/{requestId}/submit")
     @PreAuthorize("hasAnyRole('STUDENT','LECTURER','INSTRUCTOR','APPOINTEDLECTURER','TECHNICALOFFICER','DEPARTMENTADMIN','SYSTEMADMIN')")
     @Operation(
         summary = "Submit a draft request for approval",
-        description = "Transitions request from DRAFT to PENDINGAPPROVAL or PENDINGRECOMMENDATION " +
+        description = "Transitions request from DRAFT or MODIFICATIONPROPOSED to PENDINGAPPROVAL or PENDINGRECOMMENDATION " +
                       "based on request type. Validates equipment availability."
     )
     public ResponseEntity<Map<String, Object>> submitRequest(
@@ -352,13 +352,13 @@ public class RequestController {
     }
 
     // ═════════════════════════════════════════════════════════════
-    //  7. UPDATE REQUEST (DRAFT only)
+    //  7. UPDATE REQUEST (DRAFT or MODIFICATIONPROPOSED)
     // ═════════════════════════════════════════════════════════════
     @PutMapping("/{requestId}")
     @PreAuthorize("hasAnyRole('STUDENT','LECTURER','INSTRUCTOR','APPOINTEDLECTURER','TECHNICALOFFICER','DEPARTMENTADMIN','SYSTEMADMIN')")
     @Operation(
         summary = "Update a draft request",
-        description = "Only requests in DRAFT status can be updated. Pass only the fields you want to change."
+        description = "Only requests in DRAFT or MODIFICATIONPROPOSED status can be updated. Pass only the fields you want to change."
     )
     public ResponseEntity<Map<String, Object>> updateRequest(
             @PathVariable String requestId,
@@ -377,7 +377,7 @@ public class RequestController {
     @PreAuthorize("hasAnyRole('STUDENT','LECTURER','INSTRUCTOR','APPOINTEDLECTURER','TECHNICALOFFICER','DEPARTMENTADMIN','SYSTEMADMIN')")
     @Operation(
         summary = "Cancel a request",
-        description = "Can cancel DRAFT, PENDINGAPPROVAL, PENDINGRECOMMENDATION, or MODIFICATIONPROPOSED requests."
+        description = "Can cancel a request until its equipment is collected."
     )
     public ResponseEntity<Map<String, Object>> cancelRequest(
             @PathVariable String requestId,

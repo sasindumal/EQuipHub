@@ -76,6 +76,19 @@ public class UserManagementController {
         return target.getDepartmentId().toString().equals(currentUser.getDepartmentId());
     }
 
+    /** People see themselves and their own department; admins also see everyone they manage. */
+    private boolean canView(CustomUserDetails currentUser, UserResponse target) {
+        if (target.getUserId().equals(currentUser.getUserId())) return true;
+        if (currentUser.getRole() == User.Role.SYSTEMADMIN || currentUser.getRole() == User.Role.DEPARTMENTADMIN) {
+            return canManage(currentUser, target);
+        }
+        return target.getDepartmentId() != null && hasAccessToDepartment(currentUser, target.getDepartmentId());
+    }
+
+    private List<UserResponse> visibleTo(CustomUserDetails currentUser, List<UserResponse> users) {
+        return users.stream().filter(user -> canView(currentUser, user)).toList();
+    }
+
     private boolean hasAccessToDepartment(CustomUserDetails currentUser, UUID targetDeptId) {
         if (currentUser.getRole() == User.Role.SYSTEMADMIN) return true;
         if (currentUser.getDepartmentId() == null) return false;
@@ -159,14 +172,14 @@ public class UserManagementController {
 
     @GetMapping("/search")
     @PreAuthorize("hasAnyRole('SYSTEMADMIN','DEPARTMENTADMIN','HEADOFDEPARTMENT','LECTURER')")
-    @Operation(summary = "Search users", description = "Searches by name or email. Min 2 characters.")
+    @Operation(summary = "Search users", description = "Searches by name or email. Min 2 characters. Limited to the caller's department, except for SYSTEMADMIN.")
     public ResponseEntity<Map<String, Object>> searchUsers(
             @RequestParam String keyword,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
         if (keyword == null || keyword.trim().length() < 2) {
             return badRequest("Search keyword must be at least 2 characters");
         }
-        List<UserResponse> results = userManagementService.searchUsers(keyword.trim());
+        List<UserResponse> results = visibleTo(currentUser, userManagementService.searchUsers(keyword.trim()));
         return ok(
             Map.of("results", results, "count", results.size(), "keyword", keyword.trim()),
             "Search completed successfully"
@@ -198,7 +211,7 @@ public class UserManagementController {
             return badRequest("Invalid role: '" + role + "'. Valid roles: " +
                               java.util.Arrays.toString(User.Role.values()));
         }
-        List<UserResponse> users = userManagementService.getUsersByRole(role.toUpperCase());
+        List<UserResponse> users = visibleTo(currentUser, userManagementService.getUsersByRole(role.toUpperCase()));
         return ok(
             Map.of("users", users, "count", users.size(), "role", role.toUpperCase()),
             "Users retrieved by role"
@@ -213,12 +226,8 @@ public class UserManagementController {
             @PathVariable UUID userId,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
         UserResponse target = userManagementService.getUserById(userId);
-        if (currentUser.getRole() == User.Role.DEPARTMENTADMIN ||
-            currentUser.getRole() == User.Role.HEADOFDEPARTMENT) {
-            if (target.getDepartmentId() != null &&
-                !target.getDepartmentId().toString().equals(currentUser.getDepartmentId())) {
-                return forbidden("You can only view users within your own department");
-            }
+        if (!canView(currentUser, target)) {
+            return forbidden("You can only view users within your own department");
         }
         return ok(target, "User retrieved successfully");
     }

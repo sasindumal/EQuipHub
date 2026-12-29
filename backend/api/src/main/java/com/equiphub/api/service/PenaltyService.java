@@ -1,5 +1,7 @@
 package com.equiphub.api.service;
 
+import java.util.Map;
+import com.equiphub.api.model.AuditLog.AuditAction;
 import com.equiphub.api.dto.penalty.*;
 import com.equiphub.api.exception.BadRequestException;
 import com.equiphub.api.exception.ResourceNotFoundException;
@@ -30,6 +32,7 @@ public class PenaltyService {
     private final RequestRepository requestRepository;
     private final UserRepository userRepository;
     private final NotificationService notificationService;
+    private final AuditService auditService;
 
     // ── Threshold constants ──────────────────────────────────
     private static final int YELLOW_THRESHOLD = 10;
@@ -73,6 +76,8 @@ public class PenaltyService {
                 .build();
         penalty = penaltyRepository.save(penalty);
 
+        auditService.record(AuditAction.CREATE, "Penalty", penalty.getPenaltyId(), Map.of(
+                "type", penalty.getPenaltyType(), "points", penalty.getPoints(), "requestId", request.getRequestId()));
         log.info("[PENALTY] Created penalty {} for student {} — {} points ({})",
                 penalty.getPenaltyId(), student.getEmail(), dto.getPoints(), dto.getPenaltyType());
 
@@ -99,6 +104,7 @@ public class PenaltyService {
         penalty.setStatusLevel(calculateLevel(newTotal));
         penaltyRepository.save(penalty);
 
+        auditService.record(AuditAction.APPROVE, "Penalty", penaltyId, Map.of("points", penalty.getPoints()));
         notificationService.notifyPenaltyIssued(penalty);
         log.info("[PENALTY] Approved penalty {} — student total now {} points ({})",
                 penaltyId, newTotal, penalty.getStatusLevel());
@@ -125,6 +131,7 @@ public class PenaltyService {
         penalty.setReason(penalty.getReason() + " | WAIVED: " + reason);
         penaltyRepository.save(penalty);
 
+        auditService.record(AuditAction.UPDATE, "Penalty", penaltyId, Map.of("status", penalty.getStatus()));
         log.info("[PENALTY] Waived penalty {} by {}", penaltyId, waivedById);
         return mapToResponse(penalty);
     }
@@ -225,6 +232,7 @@ public class PenaltyService {
         penalty.setAppealed(true);
         penaltyRepository.save(penalty);
 
+        auditService.record(AuditAction.UPDATE, "Penalty", penalty.getPenaltyId(), Map.of("status", penalty.getStatus()));
         log.info("[APPEAL] Student {} appealed penalty {}", studentId, dto.getPenaltyId());
         return mapToResponse(penalty);
     }
@@ -281,6 +289,8 @@ public class PenaltyService {
         appealRepository.save(appeal);
         penaltyRepository.save(penalty);
 
+        auditService.record(AuditAction.UPDATE, "Penalty", penaltyId,
+                Map.of("appeal", dto.getDecision(), "points", penalty.getPoints()));
         notificationService.notifyAppealDecision(appeal);
         log.info("[APPEAL] Penalty {} appeal decided: {} by {}",
                 penaltyId, dto.getDecision(), decidedById);

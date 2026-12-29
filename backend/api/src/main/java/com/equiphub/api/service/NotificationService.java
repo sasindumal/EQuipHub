@@ -80,6 +80,9 @@ public class NotificationService {
                     + row("By", approval.getActorRole())
                     + row("Reason", approval.getReason() != null ? approval.getReason() : "—")
                     + "</table>"
+                    + (approval.getDecision() == ApprovalDecision.MODIFIED
+                        ? "<p>Edit your request and submit it again. If you submit it unchanged, "
+                          + "you accept the quantities the reviewer proposed.</p>" : "")
                     + (approval.getComments() != null
                         ? "<p><strong>Comments:</strong> " + HtmlUtils.htmlEscape(approval.getComments()) + "</p>" : ""));
 
@@ -207,6 +210,49 @@ public class NotificationService {
         } catch (Exception e) {
             log.error("[NOTIFY] Failed to send appeal decision notification: {}", e.getMessage());
         }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //  8. PASSWORD RESET LINK
+    // ═══════════════════════════════════════════════════════════
+    public void notifyPasswordReset(User user, String link) {
+        send(user.getEmail(), appName + " — Reset Your Password", buildHtmlWrapper("Reset Your Password",
+                "<p>Hello " + HtmlUtils.htmlEscape(user.getFirstName()) + ",</p>"
+                + "<p><a href=\"" + link + "\">Choose a new password</a></p>"
+                + "<p>This link works once and expires in 1 hour. "
+                + "If you did not ask for it, ignore this email: your password stays the same.</p>"));
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //  9. OVERDUE EQUIPMENT — remind student
+    // ═══════════════════════════════════════════════════════════
+    public void notifyOverdue(Request request) {
+        send(request.getStudent().getEmail(), appName + " — Equipment Overdue: " + request.getRequestId(),
+                buildHtmlWrapper("Equipment Overdue",
+                "<p>Your borrowed equipment should have been returned. Please bring it back as soon as you can.</p>"
+                + "<table style='width:100%;border-collapse:collapse;'>"
+                + row("Request ID", request.getRequestId())
+                + row("Due", FMT.format(request.getToDateTime()))
+                + "</table>"
+                + "<p>Penalty points may be added for each day it is late.</p>"));
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //  10. ESCALATED RESEARCH REQUEST — notify HOD
+    // ═══════════════════════════════════════════════════════════
+    public void notifyEscalated(Request request, Collection<User> heads) {
+        User supervisor = request.getSupervisor();
+        String html = buildHtmlWrapper("Research Request Needs a Decision",
+                "<p>The supervisor has not answered this request in time, so you may now decide it.</p>"
+                + "<table style='width:100%;border-collapse:collapse;'>"
+                + row("Request ID", request.getRequestId())
+                + row("Student", request.getStudent().getFirstName() + " " + request.getStudent().getLastName())
+                + row("Supervisor", supervisor != null
+                        ? supervisor.getFirstName() + " " + supervisor.getLastName() : "—")
+                + row("Submitted", FMT.format(request.getSubmittedAt()))
+                + "</table>");
+        heads.forEach(head -> send(head.getEmail(),
+                appName + " — Request " + request.getRequestId() + " Escalated to You", html));
     }
 
     private void send(String to, String subject, String html) {

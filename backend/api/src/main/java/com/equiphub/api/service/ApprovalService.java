@@ -1,5 +1,7 @@
 package com.equiphub.api.service;
 
+import java.time.Duration;
+import com.equiphub.api.model.AuditLog.AuditAction;
 import com.equiphub.api.dto.approval.ApprovalDecisionDTO;
 import com.equiphub.api.dto.approval.ApprovalQueueItemDTO;
 import com.equiphub.api.dto.approval.ApprovalResponseDTO;
@@ -32,6 +34,11 @@ public class ApprovalService {
     private final UserRepository userRepository;
     private final DepartmentConfigurationRepository configurationRepository;
     private final NotificationService notificationService;
+    private final AuditService auditService;
+
+    private static final UUID SYSTEM_ACTOR = UUID.fromString("00000000-0000-0000-0000-000000000000");
+    /** How long a supervisor has before the HOD may decide a RESEARCH request too (spec rule RR3). */
+    private static final Duration SUPERVISOR_DEADLINE = Duration.ofHours(48);
 
     // Statuses in which a request is waiting for an approver
     private static final Set<Request.RequestStatus> PENDING_STATUSES = Set.of(
@@ -187,7 +194,7 @@ public class ApprovalService {
             RequestApproval autoApproval = RequestApproval.builder()
                     .request(request)
                     .approvalStage(RequestApproval.ApprovalStage.LECTURERAPPROVAL)
-                    .actorId(UUID.fromString("00000000-0000-0000-0000-000000000000"))
+                    .actorId(SYSTEM_ACTOR)
                     .actorRole("SYSTEM")
                     .action(RequestApproval.ApprovalAction.APPROVE)
                     .decision(ApprovalDecision.APPROVED)
@@ -196,6 +203,7 @@ public class ApprovalService {
                     .build();
             approvalRepository.save(autoApproval);
             requestRepository.save(request);
+            auditService.record(AuditAction.APPROVE, "Request", requestId, Map.of("automatic", true));
             notificationService.notifyAutoApproved(request);
 
             log.info("[AUTO_APPROVE] Request {} auto-approved", requestId);
@@ -216,7 +224,8 @@ public class ApprovalService {
                                                 RequestApproval.ApprovalStage stage,
                                                 ApprovalDecisionDTO dto,
                                                 UUID actorId) {
-        Request request = findRequestOrThrow(requestId);
+        Request request = requestRepository.lockById(requestId)
+                .orElseThrow(() -> new ResourceNotFoundException("Request", "id", requestId));
         User actor = findUserOrThrow(actorId);
 
         validateRequestPendingState(request);
@@ -226,8 +235,7 @@ public class ApprovalService {
                     actor.getEmail() + " may not act on " + requestId + " at stage " + stage);
         }
 
-        if (approvalRepository.existsByRequestRequestIdAndActorIdAndDecisionNot(
-                requestId, actorId, ApprovalDecision.PENDING)) {
+        if (currentDecisions(request).stream().anyMatch(earlier -> earlier.getActorId().equals(actorId))) {
             throw new BadRequestException("You have already acted on this request");
         }
 
@@ -247,11 +255,15 @@ public class ApprovalService {
         approvalRepository.save(approval);
 
         if (dto.getItemModifications() != null && !dto.getItemModifications().isEmpty()
-                && decision == ApprovalDecision.APPROVED) {
+                && (decision == ApprovalDecision.APPROVED || decision == ApprovalDecision.MODIFIED)) {
             processItemModifications(requestId, dto.getItemModifications());
         }
 
+        if (decision == ApprovalDecision.MODIFIED) requireAnItemLeft(requestId);
+
         advanceWorkflowState(request, stage, decision);
+        auditService.record(auditActionFor(decision), "Request", requestId,
+                Map.of("stage", stage, "decision", decision, "status", request.getStatus()));
         notificationService.notifyApprovalDecision(request, approval);
         if (PENDING_STATUSES.contains(request.getStatus())) {
             notifyApprovers(request);
@@ -366,10 +378,7 @@ public class ApprovalService {
             case EXTRACURRICULAR:
                 return RequestApproval.ApprovalStage.HODEMERGENCYAPPROVAL;
             case PERSONAL:
-                List<RequestApproval> existing =
-                        approvalRepository.findByRequestRequestIdOrderByDecidedAtAsc(
-                                request.getRequestId());
-                Set<RequestApproval.ApprovalStage> completedStages = existing.stream()
+                Set<RequestApproval.ApprovalStage> completedStages = currentDecisions(request).stream()
                         .filter(a -> a.getDecision() != ApprovalDecision.PENDING)
                         .map(RequestApproval::getApprovalStage)
                         .collect(Collectors.toSet());
@@ -411,12 +420,55 @@ public class ApprovalService {
      */
     private boolean canAct(User actor, Request request, RequestApproval.ApprovalStage stage) {
         if (actor.getRole() == User.Role.SYSTEMADMIN) return true;
+        boolean sameDepartment = actor.getDepartment() != null
+                && actor.getDepartment().getDepartmentId().equals(request.getDepartment().getDepartmentId());
+        if (actor.getRole() == User.Role.HEADOFDEPARTMENT && isUnansweredResearch(request, stage)) {
+            return sameDepartment;
+        }
         if (!rolesFor(stage).contains(actor.getRole())) return false;
         return assignedApprover(request, stage)
                 .map(assigned -> assigned.getUserId().equals(actor.getUserId()))
-                .orElseGet(() -> actor.getDepartment() != null
-                        && actor.getDepartment().getDepartmentId()
-                                .equals(request.getDepartment().getDepartmentId()));
+                .orElse(sameDepartment);
+    }
+
+    private boolean isUnansweredResearch(Request request, RequestApproval.ApprovalStage stage) {
+        return stage == RequestApproval.ApprovalStage.SUPERVISORRECOMMENDATION
+                && request.getSubmittedAt() != null
+                && request.getSubmittedAt().isBefore(LocalDateTime.now().minus(SUPERVISOR_DEADLINE));
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //  8b. ESCALATE UNANSWERED RESEARCH (called by WorkflowScheduler)
+    // ═══════════════════════════════════════════════════════════
+    @Transactional(readOnly = true)
+    public List<String> findUnansweredResearch() {
+        return requestRepository.findIdsOfUnansweredResearch(LocalDateTime.now().minus(SUPERVISOR_DEADLINE));
+    }
+
+    /** Tells the HOD they may decide now. The ESCALATED entry shows it in the history and stops a second email. */
+    public void escalateToHead(String requestId) {
+        Request request = requestRepository.lockById(requestId)
+                .orElseThrow(() -> new ResourceNotFoundException("Request", "id", requestId));
+        // It may have been decided, or escalated by another server, since the list was read
+        if (!PENDING_STATUSES.contains(request.getStatus())
+                || currentDecisions(request).stream().anyMatch(a -> a.getDecision() == ApprovalDecision.ESCALATED)) {
+            return;
+        }
+
+        approvalRepository.save(RequestApproval.builder()
+                .request(request)
+                .approvalStage(RequestApproval.ApprovalStage.SUPERVISORRECOMMENDATION)
+                .actorId(SYSTEM_ACTOR)
+                .actorRole("SYSTEM")
+                .action(RequestApproval.ApprovalAction.RECOMMEND)
+                .decision(ApprovalDecision.ESCALATED)
+                .reason("The supervisor has not answered within " + SUPERVISOR_DEADLINE.toHours() + " hours")
+                .decidedAt(LocalDateTime.now())
+                .build());
+        auditService.record(AuditAction.UPDATE, "Request", requestId, Map.of("escalatedTo", "HEADOFDEPARTMENT"));
+        notificationService.notifyEscalated(request, userRepository.findActiveByDepartmentAndRole(
+                request.getDepartment().getDepartmentId(), User.Role.HEADOFDEPARTMENT));
+        log.info("[ESCALATION] {} may now be decided by the HOD", requestId);
     }
 
     /** Empty when nobody is named, or the named person is inactive or lacks the role for the stage. */
@@ -456,6 +508,29 @@ public class ApprovalService {
     // ───────────────────────────────────────────────────────────
     //  PRIVATE HELPERS
     // ───────────────────────────────────────────────────────────
+
+    /** Decisions made since the request was last submitted. Submitting it again starts the approvals over. */
+    private List<RequestApproval> currentDecisions(Request request) {
+        return approvalRepository.findByRequestRequestIdOrderByDecidedAtAsc(request.getRequestId()).stream()
+                .filter(a -> request.getSubmittedAt() == null || !a.getDecidedAt().isBefore(request.getSubmittedAt()))
+                .toList();
+    }
+
+    private void requireAnItemLeft(String requestId) {
+        boolean noneLeft = requestItemRepository.findByRequestRequestIdOrderByRequestItemIdAsc(requestId).stream()
+                .allMatch(item -> Integer.valueOf(0).equals(item.getQuantityApproved()));
+        if (noneLeft) {
+            throw new BadRequestException("At least one item must remain; reject the request instead");
+        }
+    }
+
+    private static AuditAction auditActionFor(ApprovalDecision decision) {
+        return switch (decision) {
+            case APPROVED, RECOMMENDED -> AuditAction.APPROVE;
+            case REJECTED -> AuditAction.REJECT;
+            default -> AuditAction.UPDATE;
+        };
+    }
 
     private List<Request> findPendingByDepartment(UUID departmentId) {
         return requestRepository

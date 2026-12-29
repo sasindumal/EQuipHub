@@ -1,5 +1,6 @@
 package com.equiphub.api.config;
 
+import org.springframework.security.authentication.AccountStatusUserDetailsChecker;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import com.equiphub.api.security.jwt.JwtAuthenticationEntryPoint;
@@ -120,6 +121,9 @@ public class SecurityConfig {
         DaoAuthenticationProvider provider = new DaoAuthenticationProvider();
         provider.setUserDetailsService(userDetailsService);
         provider.setPasswordEncoder(passwordEncoder());
+        // Check the password first: a suspended account is reported only to someone who knows it
+        provider.setPreAuthenticationChecks(user -> { });
+        provider.setPostAuthenticationChecks(new AccountStatusUserDetailsChecker());
         return provider;
     }
 

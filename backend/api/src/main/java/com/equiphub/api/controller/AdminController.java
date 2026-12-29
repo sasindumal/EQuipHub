@@ -1,5 +1,8 @@
 package com.equiphub.api.controller;
 
+import org.springframework.data.domain.Page;
+import com.equiphub.api.model.AuditLog;
+import com.equiphub.api.service.AuditService;
 import com.equiphub.api.dto.config.DepartmentConfigurationRequest;
 import com.equiphub.api.dto.config.DepartmentConfigurationResponse;
 import com.equiphub.api.dto.department.CreateDepartmentRequest;
@@ -41,6 +44,7 @@ public class AdminController {
     private final DepartmentConfigurationService  configService;
     private final DepartmentRepository            departmentRepository;
     private final UserRepository                  userRepository;
+    private final AuditService                    auditService;
 
     // ─────────────────────────────────────────────────────────────
     //  RESPONSE BUILDERS
@@ -292,5 +296,42 @@ public class AdminController {
         defaults.put("autoApprovalValueLimit",       DepartmentConfigurationService.DEFAULT_AUTO_APPROVAL_VALUE_LIMIT);
         defaults.put("autoApprovalGradeMinimum",     DepartmentConfigurationService.DEFAULT_AUTO_APPROVAL_GRADE_MINIMUM);
         return ok(defaults, "System default configuration values");
+    }
+
+    // ═════════════════════════════════════════════════════════════
+    //  AUDIT LOG
+    // ═════════════════════════════════════════════════════════════
+    @GetMapping("/audit-log")
+    @Operation(summary = "Read the audit log",
+               description = "Newest first. Filter by who acted, by the kind of record (Request, Penalty, User, " +
+                             "Equipment, EquipmentCategory, Course, Department, DepartmentConfiguration), or by its ID. " +
+                             "An entry without a userId was made by the system.")
+    public ResponseEntity<Map<String, Object>> getAuditLog(
+            @RequestParam(required = false) UUID userId,
+            @RequestParam(required = false) String entityType,
+            @RequestParam(required = false) String entityId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        if (page < 0 || size < 1 || size > 200) {
+            return badRequest("page must be 0 or more, and size between 1 and 200");
+        }
+        Page<AuditLog> result = auditService.find(userId, entityType, entityId, page, size);
+        List<Map<String, Object>> entries = result.getContent().stream().map(this::toMap).toList();
+        return ok(Map.of("entries", entries, "page", page, "totalPages", result.getTotalPages(),
+                "totalEntries", result.getTotalElements()), "Audit log retrieved successfully");
+    }
+
+    private Map<String, Object> toMap(AuditLog entry) {
+        Map<String, Object> map = new HashMap<>();
+        map.put("auditId", entry.getAuditId());
+        map.put("timestamp", entry.getTimestamp());
+        map.put("userId", entry.getUserId());
+        map.put("action", entry.getAction());
+        map.put("entityType", entry.getEntityType());
+        map.put("entityId", entry.getEntityId());
+        map.put("changes", entry.getChangesJson());
+        map.put("ipAddress", entry.getIpAddress());
+        map.put("userAgent", entry.getUserAgent());
+        return map;
     }
 }

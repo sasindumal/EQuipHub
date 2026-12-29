@@ -1,5 +1,7 @@
 package com.equiphub.api.service;
 
+import java.util.Map;
+import com.equiphub.api.model.AuditLog.AuditAction;
 import com.equiphub.api.dto.CourseCreateRequestDTO;
 import com.equiphub.api.dto.CourseResponseDTO;
 import com.equiphub.api.dto.CourseUpdateRequestDTO;
@@ -26,6 +28,7 @@ public class CourseService {
     private final CourseRepository courseRepository;
     private final DepartmentRepository departmentRepository;
     private final UserRepository userRepository;
+    private final AuditService auditService;
 
     // ─────────────────────────────────────────────────────────────
     //  CREATE
@@ -58,6 +61,7 @@ public class CourseService {
                 .labRequired(dto.getLabRequired() != null ? dto.getLabRequired() : false)
                 .build();
 
+        auditService.record(AuditAction.CREATE, "Course", course.getCourseId(), Map.of("name", course.getCourseName()));
         return toDTO(courseRepository.save(course));
     }
 
@@ -109,6 +113,8 @@ public class CourseService {
         if (dto.getLabRequired()     != null) course.setLabRequired(dto.getLabRequired());
         if (dto.getLecturerId()      != null) course.setLecturer(findLecturer(dto.getLecturerId()));
 
+        auditService.record(AuditAction.UPDATE, "Course", courseId, Map.of("name", course.getCourseName(),
+                "lecturer", course.getLecturer() != null ? course.getLecturer().getUserId() : "none"));
         return toDTO(courseRepository.save(course));
     }
 
@@ -121,6 +127,7 @@ public class CourseService {
             throw new ResourceNotFoundException("Course", "courseId", courseId);
         }
         courseRepository.deleteById(courseId);
+        auditService.record(AuditAction.DELETE, "Course", courseId, Map.of());
     }
 
     // ─────────────────────────────────────────────────────────────

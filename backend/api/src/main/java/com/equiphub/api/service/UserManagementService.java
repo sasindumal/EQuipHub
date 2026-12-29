@@ -1,5 +1,6 @@
 package com.equiphub.api.service;
 
+import com.equiphub.api.model.AuditLog.AuditAction;
 import com.equiphub.api.exception.BadRequestException;
 import com.equiphub.api.exception.ResourceNotFoundException;
 import com.equiphub.api.dto.user.CreateStaffRequest;
@@ -31,6 +32,7 @@ public class UserManagementService {
     private final UserRepository userRepository;
     private final DepartmentRepository departmentRepository;
     private final PasswordEncoder passwordEncoder;
+    private final AuditService auditService;
 
     // ─────────────────────────────────────────────────────────────
     //  CREATE STAFF
@@ -71,6 +73,7 @@ public class UserManagementService {
                 .build();
 
         User saved = userRepository.save(user);
+        auditService.record(AuditAction.CREATE, "User", saved.getUserId(), Map.of("role", saved.getRole()));
         log.info("Staff created: {} [{}] by {}", saved.getEmail(), saved.getRole(), createdBy);
         return mapToResponse(saved);
     }
@@ -188,6 +191,9 @@ public class UserManagementService {
         }
 
         User updated = userRepository.save(user);
+        auditService.record(AuditAction.UPDATE, "User", userId, Map.of("role", updated.getRole(),
+                "status", updated.getStatus(), "department", updated.getDepartment() != null
+                        ? updated.getDepartment().getDepartmentId() : "none"));
         log.info("User {} updated by {}", userId, updatedBy);
         return mapToResponse(updated);
     }
@@ -205,6 +211,7 @@ public class UserManagementService {
         }
 
         user.setStatus(User.Status.SUSPENDED);
+        auditService.record(AuditAction.UPDATE, "User", userId, Map.of("status", user.getStatus()));
         log.info("User {} suspended by {}", userId, suspendedBy);
         return mapToResponse(userRepository.save(user));
     }
@@ -219,6 +226,7 @@ public class UserManagementService {
         }
 
         user.setStatus(User.Status.ACTIVE);
+        auditService.record(AuditAction.UPDATE, "User", userId, Map.of("status", user.getStatus()));
         log.info("User {} activated by {}", userId, activatedBy);
         return mapToResponse(userRepository.save(user));
     }
@@ -233,6 +241,7 @@ public class UserManagementService {
 
         user.setPasswordHash(passwordEncoder.encode(newPassword));
         userRepository.save(user);
+        auditService.record(AuditAction.UPDATE, "User", userId, Map.of("password", "reset by an admin"));
         log.info("Password reset for user {} by admin {}", userId, resetBy);
     }
 
@@ -251,6 +260,7 @@ public class UserManagementService {
         user.setDeletedAt(LocalDateTime.now());
         user.setStatus(User.Status.INACTIVE);
         userRepository.save(user);
+        auditService.record(AuditAction.DELETE, "User", userId, Map.of("status", user.getStatus()));
         log.warn("User {} soft-deleted by {}", userId, deletedBy);
     }
 

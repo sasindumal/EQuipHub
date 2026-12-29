@@ -1,5 +1,6 @@
 package com.equiphub.api.security.jwt;
 
+import java.time.Duration;
 import java.util.Base64;
 import java.util.Arrays;
 import java.time.Instant;
@@ -30,9 +31,11 @@ public class JwtUtils {
 
     private static final String SESSION_START = "sessionStart";
     private static final String PASSWORD_FINGERPRINT = "pwd";
+    private static final Duration PASSWORD_RESET_VALIDITY = Duration.ofHours(1);
 
     private final JwtConfig jwtConfig;
     private SecretKey key;
+    private SecretKey passwordResetKey;
 
     /**
      * Generate secret key from configuration
@@ -41,6 +44,8 @@ public class JwtUtils {
     public void init() {
         // Ensure key is at least 256 bits for HS256
         this.key = Keys.hmacShaKeyFor(jwtConfig.getSecret().getBytes(StandardCharsets.UTF_8));
+        // A separate key, so that a reset token can never be used as a session token or the reverse
+        this.passwordResetKey = Keys.hmacShaKeyFor(hmac("password-reset"));
         log.info("JWT signing key initialized");
     }
 
@@ -76,14 +81,35 @@ public class JwtUtils {
 
     /** Changes with the password. Keyed, so it says nothing about the stored hash. */
     private String passwordFingerprint(CustomUserDetails user) {
+        byte[] digest = hmac("password:" + user.getPassword());
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(Arrays.copyOf(digest, 12));
+    }
+
+    private byte[] hmac(String text) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(key.getEncoded(), "HmacSHA256"));
-            byte[] digest = mac.doFinal(("password:" + user.getPassword()).getBytes(StandardCharsets.UTF_8));
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(Arrays.copyOf(digest, 12));
+            return mac.doFinal(text.getBytes(StandardCharsets.UTF_8));
         } catch (GeneralSecurityException ex) {
             throw new IllegalStateException("HmacSHA256 is unavailable", ex);
         }
+    }
+
+    /** Token for a password reset link: valid for an hour, or until the password changes. */
+    public String generatePasswordResetToken(CustomUserDetails user) {
+        Instant now = Instant.now();
+        return Jwts.builder()
+                .subject(user.getUserId().toString())
+                .claim(PASSWORD_FINGERPRINT, passwordFingerprint(user))
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(now.plus(PASSWORD_RESET_VALIDITY)))
+                .signWith(passwordResetKey)
+                .compact();
+    }
+
+    /** @throws JwtException if this is not a password reset token, or it has expired */
+    public Claims getPasswordResetClaims(String token) {
+        return Jwts.parser().verifyWith(passwordResetKey).build().parseSignedClaims(token).getPayload();
     }
 
     public Instant getSessionStart(Claims claims) {

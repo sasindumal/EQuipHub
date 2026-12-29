@@ -1,5 +1,6 @@
 package com.equiphub.api.service;
 
+import com.equiphub.api.model.AuditLog.AuditAction;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -37,6 +38,8 @@ public class RequestService {
     private final EquipmentRepository       equipmentRepository;
     private final ApprovalService           approvalService;
     private final PenaltyService            penaltyService;
+    private final NotificationService       notificationService;
+    private final AuditService              auditService;
     private final EntityManager             entityManager;
     private final TransactionTemplate       transactionTemplate;
 
@@ -48,7 +51,14 @@ public class RequestService {
             Request.RequestStatus.PENDINGAPPROVAL,
             Request.RequestStatus.PENDINGRECOMMENDATION,
             Request.RequestStatus.APPROVED,
-            Request.RequestStatus.INUSE
+            Request.RequestStatus.INUSE,
+            Request.RequestStatus.OVERDUE
+    );
+
+    /** The student may change a request before submitting it, and again when an approver asks for changes. */
+    private static final Set<Request.RequestStatus> EDITABLE_STATUSES = Set.of(
+            Request.RequestStatus.DRAFT,
+            Request.RequestStatus.MODIFICATIONPROPOSED
     );
 
     // ──────────────────────────────────────────────────────────────
@@ -165,6 +175,7 @@ public class RequestService {
                 requestId, dto.getRequestType(), student.getEmail(), submitter.getEmail());
 
         List<RequestItem> savedItems = createRequestItems(request, dto.getItems());
+        auditService.record(AuditAction.CREATE, "Request", requestId, Map.of("type", dto.getRequestType()));
         return mapToResponse(request, savedItems, Collections.emptyList());
     }
 
@@ -176,11 +187,15 @@ public class RequestService {
         equipmentRepository.lockByRequestId(requestId); // first, so everything read below is current
         Request request = findRequest(requestId);
 
-        if (request.getStatus() != Request.RequestStatus.DRAFT) {
-            throw new BadRequestException("Only DRAFT requests can be submitted. Current status: " + request.getStatus());
+        if (!EDITABLE_STATUSES.contains(request.getStatus())) {
+            throw new BadRequestException("Only DRAFT and MODIFICATIONPROPOSED requests can be submitted. "
+                    + "Current status: " + request.getStatus());
         }
 
         requireBorrowingAllowed(request.getStudent());
+        if (request.getStatus() == Request.RequestStatus.MODIFICATIONPROPOSED) {
+            acceptProposedQuantities(requestId);
+        }
 
         // Validate equipment availability (status + quantity) for every item
         List<RequestItem> items = requestItemRepository.findByRequestRequestId(requestId);
@@ -197,6 +212,7 @@ public class RequestService {
         request.setSubmittedAt(LocalDateTime.now());
 
         Request updated = requestRepository.save(request);
+        auditService.record(AuditAction.UPDATE, "Request", requestId, Map.of("status", nextStatus));
         log.info("[REQUEST_SUBMIT] {} status → {} by {}", requestId, nextStatus, submitterId);
 
         // Eligible COURSEWORK is approved straight away; everything else waits for an approver
@@ -268,14 +284,15 @@ public class RequestService {
     }
 
     // ──────────────────────────────────────────────────────────────
-    //  UPDATE REQUEST (only DRAFT)
+    //  UPDATE REQUEST (DRAFT, or returned for changes)
     // ──────────────────────────────────────────────────────────────
     @Transactional
     public RequestResponseDTO updateRequest(String requestId, UpdateRequestDTO dto, UUID updatedBy) {
         Request request = findRequest(requestId);
 
-        if (request.getStatus() != Request.RequestStatus.DRAFT) {
-            throw new BadRequestException("Only DRAFT requests can be updated. Current status: " + request.getStatus());
+        if (!EDITABLE_STATUSES.contains(request.getStatus())) {
+            throw new BadRequestException("Only DRAFT and MODIFICATIONPROPOSED requests can be updated. "
+                    + "Current status: " + request.getStatus());
         }
 
         if (dto.getFromDateTime() != null)           request.setFromDateTime(dto.getFromDateTime());
@@ -318,6 +335,7 @@ public class RequestService {
         }
 
         Request updated = requestRepository.save(request);
+        auditService.record(AuditAction.UPDATE, "Request", requestId, Map.of("edited", true));
         log.info("[REQUEST_UPDATE] {} updated by {}", requestId, updatedBy);
 
         List<RequestApproval> approvals = approvalRepository.findByRequestRequestIdOrderByDecidedAtAsc(requestId);
@@ -329,13 +347,14 @@ public class RequestService {
     // ──────────────────────────────────────────────────────────────
     @Transactional
     public RequestResponseDTO cancelRequest(String requestId, UUID cancelledBy) {
-        Request request = findRequest(requestId);
+        Request request = lockRequest(requestId);
 
         List<Request.RequestStatus> cancellableStatuses = List.of(
                 Request.RequestStatus.DRAFT,
                 Request.RequestStatus.PENDINGAPPROVAL,
                 Request.RequestStatus.PENDINGRECOMMENDATION,
-                Request.RequestStatus.MODIFICATIONPROPOSED
+                Request.RequestStatus.MODIFICATIONPROPOSED,
+                Request.RequestStatus.APPROVED // nothing collected yet: the first hand-over makes it INUSE
         );
 
         if (!cancellableStatuses.contains(request.getStatus())) {
@@ -354,10 +373,32 @@ public class RequestService {
         requestItemRepository.saveAll(items);
 
         Request updated = requestRepository.save(request);
+        auditService.record(AuditAction.UPDATE, "Request", requestId, Map.of("status", updated.getStatus()));
         log.info("[REQUEST_CANCEL] {} cancelled by {}", requestId, cancelledBy);
 
         List<RequestApproval> approvals = approvalRepository.findByRequestRequestIdOrderByDecidedAtAsc(requestId);
         return mapToResponse(updated, items, approvals);
+    }
+
+    // ──────────────────────────────────────────────────────────────
+    //  OVERDUE LOANS (called by WorkflowScheduler)
+    // ──────────────────────────────────────────────────────────────
+    @Transactional(readOnly = true)
+    public List<String> findNewlyOverdue() {
+        return requestRepository.findIdsInUsePastReturnDate(LocalDateTime.now());
+    }
+
+    @Transactional
+    public void markOverdue(String requestId) {
+        Request request = lockRequest(requestId);
+        // It may have been returned, or marked by another server, since the list was read
+        if (request.getStatus() != Request.RequestStatus.INUSE) return;
+
+        request.setStatus(Request.RequestStatus.OVERDUE);
+        requestRepository.save(request);
+        auditService.record(AuditAction.UPDATE, "Request", requestId, Map.of("status", request.getStatus()));
+        notificationService.notifyOverdue(request);
+        log.info("[REQUEST_OVERDUE] {} was due {}", requestId, request.getToDateTime());
     }
 
     // ──────────────────────────────────────────────────────────────
@@ -424,6 +465,26 @@ public class RequestService {
                 .orElseThrow(() -> new ResourceNotFoundException("Request not found: " + requestId));
     }
 
+    private Request lockRequest(String requestId) {
+        return requestRepository.lockById(requestId)
+                .orElseThrow(() -> new ResourceNotFoundException("Request not found: " + requestId));
+    }
+
+    /** Items the student replaced while editing carry no proposal, so they stay as written. */
+    private void acceptProposedQuantities(String requestId) {
+        for (RequestItem item : requestItemRepository.findByRequestRequestId(requestId)) {
+            Integer proposed = item.getQuantityApproved();
+            if (proposed == null) continue;
+            if (proposed == 0) {
+                requestItemRepository.delete(item);
+            } else {
+                item.setQuantityRequested(proposed);
+                item.setQuantityApproved(null);
+            }
+        }
+        requestItemRepository.flush();
+    }
+
     private void requireEmergencyJustification(Boolean emergency, String justification) {
         if (Boolean.TRUE.equals(emergency) && (justification == null || justification.isBlank())) {
             throw new BadRequestException("Emergency justification is required for emergency requests");
@@ -475,7 +536,7 @@ public class RequestService {
      * available within the requested time window.
      *
      * Available quantity is computed as:
-     *   equipment.totalQuantity  −  sum(quantityRequested from active overlapping items)
+     *   equipment.totalQuantity  −  units held by active requests in the window
      *
      * This is safe against concurrent submissions because submitRequest() locks the
      * equipment rows until its status change is committed.
@@ -503,7 +564,7 @@ public class RequestService {
         //    already allocated to active overlapping requests in the same window.
         int total     = equipment.getTotalQuantity() != null ? equipment.getTotalQuantity() : 0;
         int committed = requestRepository.sumCommittedQuantity(
-                equipment.getEquipmentId(), ACTIVE_STATUSES, from, to);
+                equipment.getEquipmentId(), ACTIVE_STATUSES, from, to, LocalDateTime.now());
         int available = total - committed;
 
         if (available < item.getQuantityRequested()) {
