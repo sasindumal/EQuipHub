@@ -46,6 +46,9 @@ public class PenaltyService {
         User student = userRepository.findById(dto.getStudentId())
                 .orElseThrow(() -> new ResourceNotFoundException("User", "id", dto.getStudentId()));
 
+        if (!request.getStudent().getUserId().equals(student.getUserId())) {
+            throw new BadRequestException("The penalty must be for the student who made the request");
+        }
         if (penaltyRepository.existsByRequestRequestIdAndPenaltyType(
                 dto.getRequestId(), dto.getPenaltyType())) {
             throw new BadRequestException(
@@ -108,6 +111,13 @@ public class PenaltyService {
     // ═══════════════════════════════════════════════════════════
     public PenaltyResponseDTO waivePenalty(Integer penaltyId, UUID waivedById, String reason) {
         Penalty penalty = findPenaltyOrThrow(penaltyId);
+
+        if (penalty.getStatus() == PenaltyStatus.APPEALED) {
+            throw new BadRequestException("This penalty is under appeal; decide the appeal instead");
+        }
+        if (penalty.getStatus() == PenaltyStatus.WAIVED) {
+            throw new BadRequestException("Penalty is already waived");
+        }
 
         penalty.setStatus(PenaltyStatus.WAIVED);
         penalty.setApprovedById(waivedById);

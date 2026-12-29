@@ -22,8 +22,9 @@ public interface PenaltyRepository extends JpaRepository<Penalty, Integer> {
 
     List<Penalty> findByStatus(PenaltyStatus status);
 
+    /** Points under appeal keep counting until the appeal is decided. */
     @Query("SELECT COALESCE(SUM(p.points), 0) FROM Penalty p " +
-           "WHERE p.student.userId = :studentId AND p.status IN ('APPROVED', 'REDUCED')")
+           "WHERE p.student.userId = :studentId AND p.status IN ('APPROVED', 'REDUCED', 'APPEALED')")
     int sumActivePoints(@Param("studentId") UUID studentId);
 
     @Query("SELECT p FROM Penalty p WHERE p.student.userId = :studentId " +
