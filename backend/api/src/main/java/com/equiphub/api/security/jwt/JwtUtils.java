@@ -1,5 +1,11 @@
 package com.equiphub.api.security.jwt;
 
+import java.util.Base64;
+import java.util.Arrays;
+import java.time.Instant;
+import java.security.GeneralSecurityException;
+import javax.crypto.spec.SecretKeySpec;
+import javax.crypto.Mac;
 import com.equiphub.api.config.JwtConfig;
 import com.equiphub.api.security.CustomUserDetails;
 import io.jsonwebtoken.*;
@@ -15,14 +21,15 @@ import org.springframework.stereotype.Component;
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.UUID;
 
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class JwtUtils {
+
+    private static final String SESSION_START = "sessionStart";
+    private static final String PASSWORD_FINGERPRINT = "pwd";
 
     private final JwtConfig jwtConfig;
     private SecretKey key;
@@ -37,51 +44,52 @@ public class JwtUtils {
         log.info("JWT signing key initialized");
     }
 
-    /**
-     * Generate JWT token from Authentication object
-     */
+    /** Token for a user who has just logged in. */
     public String generateToken(Authentication authentication) {
-        CustomUserDetails userDetails = (CustomUserDetails) authentication.getPrincipal();
-        
-        Map<String, Object> claims = new HashMap<>();
-        claims.put("userId", userDetails.getUserId().toString());
-        claims.put("email", userDetails.getEmail());
-        claims.put("role", userDetails.getRole().name());
-        claims.put("firstName", userDetails.getFirstName());
-        claims.put("lastName", userDetails.getLastName());
-        
+        return generateToken((CustomUserDetails) authentication.getPrincipal(), Instant.now());
+    }
+
+    /** Token belonging to the session that began at {@code sessionStart}. */
+    public String generateToken(CustomUserDetails user, Instant sessionStart) {
         Date now = new Date();
-        Date expiryDate = new Date(now.getTime() + jwtConfig.getExpiration());
 
         return Jwts.builder()
-                .subject(userDetails.getEmail()) // Use email as subject
-                .claims(claims)
+                .subject(user.getEmail()) // Use email as subject
+                .claim("userId", user.getUserId().toString())
+                .claim("email", user.getEmail())
+                .claim("role", user.getRole().name())
+                .claim("firstName", user.getFirstName())
+                .claim("lastName", user.getLastName())
+                .claim(SESSION_START, sessionStart.getEpochSecond())
+                .claim(PASSWORD_FINGERPRINT, passwordFingerprint(user))
                 .issuedAt(now)
-                .expiration(expiryDate)
+                .expiration(new Date(now.getTime() + jwtConfig.getExpiration()))
                 .issuer(jwtConfig.getIssuer())
                 .signWith(key)
                 .compact();
     }
 
-    /**
-     * Generate JWT token from user ID, email and role
-     */
-    public String generateTokenFromUserDetails(UUID userId, String email, String role) {
-        Map<String, Object> claims = new HashMap<>();
-        claims.put("userId", userId.toString());
-        claims.put("role", role);
-        
-        Date now = new Date();
-        Date expiryDate = new Date(now.getTime() + jwtConfig.getExpiration());
+    /** False once the user's password has changed since the token was issued. */
+    public boolean matchesCurrentPassword(Claims claims, CustomUserDetails user) {
+        return passwordFingerprint(user).equals(claims.get(PASSWORD_FINGERPRINT, String.class));
+    }
 
-        return Jwts.builder()
-                .subject(email) // Email as subject
-                .claims(claims)
-                .issuedAt(now)
-                .expiration(expiryDate)
-                .issuer(jwtConfig.getIssuer())
-                .signWith(key)
-                .compact();
+    /** Changes with the password. Keyed, so it says nothing about the stored hash. */
+    private String passwordFingerprint(CustomUserDetails user) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key.getEncoded(), "HmacSHA256"));
+            byte[] digest = mac.doFinal(("password:" + user.getPassword()).getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(Arrays.copyOf(digest, 12));
+        } catch (GeneralSecurityException ex) {
+            throw new IllegalStateException("HmacSHA256 is unavailable", ex);
+        }
+    }
+
+    public Instant getSessionStart(Claims claims) {
+        Number start = claims.get(SESSION_START, Number.class);
+        if (start == null) throw new JwtException("Token has no session start");
+        return Instant.ofEpochSecond(start.longValue());
     }
 
     /**
@@ -139,7 +147,8 @@ public class JwtUtils {
 
     /**
      * Claims of a token that may be exchanged for a new one: correctly signed,
-     * and issued within the refresh window even if it has since expired.
+     * from a login within the refresh window, even if it has since expired.
+     * Refreshing keeps the login time, so it cannot extend a session forever.
      *
      * @throws JwtException if the token is invalid or too old
      */
@@ -150,10 +159,8 @@ public class JwtUtils {
         } catch (ExpiredJwtException ex) {
             claims = ex.getClaims(); // the signature is verified before expiry is checked
         }
-        Date issuedAt = claims.getIssuedAt();
-        if (issuedAt == null
-                || issuedAt.getTime() + jwtConfig.getRefreshExpiration() < System.currentTimeMillis()) {
-            throw new JwtException("Token is too old to refresh");
+        if (getSessionStart(claims).plusMillis(jwtConfig.getRefreshExpiration()).isBefore(Instant.now())) {
+            throw new JwtException("Session is too old to refresh; log in again");
         }
         return claims;
     }

@@ -23,14 +23,23 @@ class AuthApiTest extends ApiIntegrationTest {
 
     @Autowired private JwtConfig jwtConfig;
 
-    /** An access token issued {@code age} ago that expired one second ago. */
-    private String expiredToken(User user, Duration age, String secret) {
-        return Jwts.builder().subject(user.getEmail())
-                .claim("userId", user.getUserId().toString()).claim("role", user.getRole().name())
-                .issuedAt(Date.from(Instant.now().minus(age)))
-                .expiration(Date.from(Instant.now().minusSeconds(1)))
+    /** The user's token, re-signed as if they logged in {@code sessionAge} ago and it expired a second ago. */
+    private String expiredToken(User user, Duration sessionAge, String secret) {
+        return resign(token(user), sessionAge, Instant.now().minusSeconds(1), secret);
+    }
+
+    private String resign(String token, Duration sessionAge, Instant expiry, String secret) {
+        Instant login = Instant.now().minus(sessionAge);
+        return Jwts.builder().claims(jwtUtils.getClaimsFromToken(token))
+                .issuedAt(Date.from(login)).claim("sessionStart", login.getEpochSecond())
+                .expiration(Date.from(expiry))
                 .signWith(Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8)))
                 .compact();
+    }
+
+    private String login(User user) throws Exception {
+        return read(post(null, "/auth/login", Map.of("email", user.getEmail(), "password", PASSWORD))
+                .andExpect(status().isOk())).get("token").asText();
     }
 
     private Duration withinWindow() {
@@ -65,9 +74,34 @@ class AuthApiTest extends ApiIntegrationTest {
     }
 
     @Test
+    void refreshingDoesNotExtendTheSession() throws Exception {
+        String original = resign(login(user(STUDENT, department())), withinWindow(),
+                Instant.now().plusSeconds(60), jwtConfig.getSecret());
+
+        String fresh = read(callWithToken(original, HttpMethod.POST, "/auth/refresh", null)
+                .andExpect(status().isOk())).get("token").asText();
+
+        assertThat(jwtUtils.getClaimsFromToken(fresh).get("sessionStart"))
+                .isEqualTo(jwtUtils.getClaimsFromToken(original).get("sessionStart"));
+    }
+
+    @Test
+    void passwordResetEndsExistingSessions() throws Exception {
+        User student = user(STUDENT, department());
+        String token = login(student);
+        callWithToken(token, HttpMethod.GET, "/auth/me", null).andExpect(status().isOk());
+
+        post(user(SYSTEMADMIN, null), "/users/" + student.getUserId() + "/reset-password",
+                Map.of("newPassword", "Changed#123")).andExpect(status().isOk());
+
+        callWithToken(token, HttpMethod.GET, "/auth/me", null).andExpect(status().isUnauthorized());
+        callWithToken(token, HttpMethod.POST, "/auth/refresh", null).andExpect(status().isUnauthorized());
+    }
+
+    @Test
     void suspendedUserCanNeitherUseNorRefreshAToken() throws Exception {
         User student = user(STUDENT, department());
-        String token = jwtUtils.generateTokenFromUserDetails(student.getUserId(), student.getEmail(), "STUDENT");
+        String token = token(student);
         student.setStatus(User.Status.SUSPENDED);
         users.save(student);
 
@@ -77,8 +111,10 @@ class AuthApiTest extends ApiIntegrationTest {
 
     @Test
     void refreshedTokenCarriesTheUsersCurrentRole() throws Exception {
-        User staff = user(LECTURER, department());
-        String token = jwtUtils.generateTokenFromUserDetails(staff.getUserId(), staff.getEmail(), "SYSTEMADMIN");
+        User staff = user(SYSTEMADMIN, department());
+        String token = token(staff);
+        staff.setRole(LECTURER);
+        users.save(staff);
 
         String fresh = read(callWithToken(token, HttpMethod.POST, "/auth/refresh", null)).get("token").asText();
 

@@ -1,5 +1,7 @@
 package com.equiphub.api.controller;
 
+import org.springframework.security.authentication.CredentialsExpiredException;
+import io.jsonwebtoken.Claims;
 import com.equiphub.api.dto.auth.AuthResponse;
 import com.equiphub.api.dto.auth.LoginRequest;
 import com.equiphub.api.dto.auth.RegisterRequest;
@@ -352,13 +354,16 @@ public class AuthController {
             }
 
             // Reload the user so a suspension or role change takes effect on refresh
-            UUID userId = UUID.fromString(jwtUtils.getRefreshableClaims(token).get("userId", String.class));
-            User user = userRepository.findById(userId)
-                .filter(found -> found.getStatus() == User.Status.ACTIVE)
+            Claims claims = jwtUtils.getRefreshableClaims(token);
+            CustomUserDetails user = userRepository.findById(UUID.fromString(claims.get("userId", String.class)))
+                .map(CustomUserDetails::build)
+                .filter(CustomUserDetails::isEnabled)
                 .orElseThrow(() -> new DisabledException("Account is not active"));
+            if (!jwtUtils.matchesCurrentPassword(claims, user)) {
+                throw new CredentialsExpiredException("Password changed since login");
+            }
 
-            String newToken = jwtUtils.generateTokenFromUserDetails(
-                user.getUserId(), user.getEmail(), user.getRole().name());
+            String newToken = jwtUtils.generateToken(user, jwtUtils.getSessionStart(claims));
 
             Map<String, Object> response = new HashMap<>();
             response.put("token", newToken);
