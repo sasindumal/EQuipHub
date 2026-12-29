@@ -188,3 +188,7 @@ app:
   description: Equipment Request Management System for Computer Engineering & EEE Departments
   base-url: ${APP_BASE_URL:http://localhost:8080}
   frontend-url: ${FRONTEND_URL:http://localhost:3000}
+  # First system admin, created at startup if both are set and the account does not exist
+  first-admin:
+    email: ${FIRST_ADMIN_EMAIL:}
+    password: ${FIRST_ADMIN_PASSWORD:}

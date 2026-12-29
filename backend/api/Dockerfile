@@ -53,7 +53,8 @@ COPY --from=builder /app/target/*.jar app.jar
 # Create non-root user for security
 RUN addgroup -g 1000 appuser && \
     adduser -D -u 1000 -G appuser appuser && \
-    chown -R appuser:appuser /app
+    mkdir -p /var/log/equiphub && \
+    chown -R appuser:appuser /app /var/log/equiphub
 
 # Switch to non-root user
 USER appuser
@@ -63,7 +64,7 @@ EXPOSE 8080
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
-  CMD curl -f http://localhost:8080/api/actuator/health || exit 1
+  CMD curl -f http://localhost:8080/api/v1/actuator/health || exit 1
 
 # JVM performance tuning
 ENV JAVA_OPTS="\
@@ -76,8 +77,11 @@ ENV JAVA_OPTS="\
   -XX:+ParallelRefProcEnabled \
   -XX:+UnlockDiagnosticVMOptions \
   -XX:G1SummarizeRSetStatsPeriod=1 \
-  -Djava.awt.headless=true \
-  -Dspring.profiles.active=prod"
+  -Djava.awt.headless=true"
+
+# Production unless the container is started with another profile
+ENV SPRING_PROFILES_ACTIVE=prod
 
 # Run application
-ENTRYPOINT ["java", "-jar", "app.jar"]
+# The shell expands JAVA_OPTS; exec keeps java as PID 1 so it receives stop signals
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar app.jar"]

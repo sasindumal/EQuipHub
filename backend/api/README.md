@@ -68,9 +68,9 @@ Once the backend is running, you can interact with the API endpoints or view the
 
 ## 🔑 Demo Login Accounts
 
-### Bootstrap Admin (always created)
+### Bootstrap Admin (dev profile only)
 
-This account is created on every startup by `DataInitializer`, regardless of profile:
+`DataInitializer` creates this account at startup in the `dev` profile. In other profiles, set `FIRST_ADMIN_EMAIL` and `FIRST_ADMIN_PASSWORD` to create the first system admin:
 
 | Role | Email | Password |
 |---|---|---|
