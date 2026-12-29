@@ -1,4 +1,4 @@
-version: '3.8'
+# Local development only: the passwords below are public. Ports open on this machine alone.
 
 services:
   # PostgreSQL Database
@@ -7,7 +7,7 @@ services:
     container_name: equiphub-postgres
     restart: unless-stopped
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_DB: equiphub_dev
       POSTGRES_USER: equiphub_user
@@ -15,7 +15,6 @@ services:
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./database/init:/docker-entrypoint-initdb.d
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U equiphub_user -d equiphub_dev"]
       interval: 10s
@@ -30,12 +29,12 @@ services:
     container_name: equiphub-redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     command: redis-server --appendonly yes --requirepass equiphub_redis_pass
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a equiphub_redis_pass --no-auth-warning ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -50,7 +49,7 @@ services:
     container_name: equiphub-backend
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       postgres:
         condition: service_healthy
@@ -67,8 +66,6 @@ services:
       JWT_SECRET: ${JWT_SECRET:-YourSuperSecretJWTKeyMinimum256BitsForHS256}
       MAIL_USERNAME: ${MAIL_USERNAME}
       MAIL_PASSWORD: ${MAIL_PASSWORD}
-    volumes:
-      - ./backend/logs:/app/logs
     networks:
       - equiphub-network
 
@@ -78,7 +75,7 @@ services:
     container_name: equiphub-pgadmin
     restart: unless-stopped
     ports:
-      - "5050:80"
+      - "127.0.0.1:5050:80"
     environment:
       PGADMIN_DEFAULT_EMAIL: admin@equiphub.local
       PGADMIN_DEFAULT_PASSWORD: admin

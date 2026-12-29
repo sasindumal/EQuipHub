@@ -1,6 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  /* config options here */
+  // The Docker image runs this self-contained server build
+  output: 'standalone',
 };
 
 export default nextConfig;

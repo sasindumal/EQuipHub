@@ -28,7 +28,7 @@ COPY src ./src
 RUN mvn clean package -DskipTests -B
 
 # ==================== STAGE 2: RUNTIME ====================
-FROM eclipse-temurin:21-jdk-alpine
+FROM eclipse-temurin:21-jre-alpine
 
 LABEL maintainer="equiphub-team@example.com"
 LABEL version="1.0.0"
@@ -44,7 +44,7 @@ RUN apk add --no-cache \
     && rm -rf /var/cache/apk/*
 
 # Set timezone
-ENV TZ=Asia/Kolkata
+ENV TZ=Asia/Colombo
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
 # Copy JAR from builder stage
