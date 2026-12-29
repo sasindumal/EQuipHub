@@ -10,6 +10,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.lang.NonNull;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -48,6 +49,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
                 // Load user details by email
                 UserDetails userDetails = customUserDetailsService.loadUserByUsername(email);
+
+                // A token outlives a suspension or deletion, so check on every request
+                if (!userDetails.isEnabled() || !userDetails.isAccountNonLocked()) {
+                    throw new DisabledException("Account is not active: " + email);
+                }
 
                 // Create authentication object
                 UsernamePasswordAuthenticationToken authentication =

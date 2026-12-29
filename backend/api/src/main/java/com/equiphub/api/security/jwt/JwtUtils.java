@@ -138,6 +138,27 @@ public class JwtUtils {
     }
 
     /**
+     * Claims of a token that may be exchanged for a new one: correctly signed,
+     * and issued within the refresh window even if it has since expired.
+     *
+     * @throws JwtException if the token is invalid or too old
+     */
+    public Claims getRefreshableClaims(String token) {
+        Claims claims;
+        try {
+            claims = getClaimsFromToken(token);
+        } catch (ExpiredJwtException ex) {
+            claims = ex.getClaims(); // the signature is verified before expiry is checked
+        }
+        Date issuedAt = claims.getIssuedAt();
+        if (issuedAt == null
+                || issuedAt.getTime() + jwtConfig.getRefreshExpiration() < System.currentTimeMillis()) {
+            throw new JwtException("Token is too old to refresh");
+        }
+        return claims;
+    }
+
+    /**
      * Validate JWT token
      */
     public boolean validateToken(String token) {
