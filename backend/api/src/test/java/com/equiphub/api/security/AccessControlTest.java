@@ -62,6 +62,42 @@ class AccessControlTest extends ApiIntegrationTest {
                 Map.of("departmentId", dept.getDepartmentId().toString())).andExpect(status().isOk());
     }
 
+    @Test
+    void departmentAdminCannotMoveUsersToAnotherDepartment() throws Exception {
+        put(admin, "/users/" + student.getUserId(), Map.of("departmentId", otherDept.getDepartmentId().toString()))
+                .andExpect(status().isForbidden());
+        put(user(SYSTEMADMIN, null), "/users/" + student.getUserId(),
+                Map.of("departmentId", otherDept.getDepartmentId().toString())).andExpect(status().isOk());
+    }
+
+    @Test
+    void departmentAdminCanOnlyEditTheNameAndDescriptionOfTheirDepartment() throws Exception {
+        String path = "/department-admin/my-department";
+        User outsideHod = user(HEADOFDEPARTMENT, otherDept);
+        User outsideAdmin = user(DEPARTMENTADMIN, otherDept);
+
+        put(admin, path, Map.of("hodId", outsideHod.getUserId())).andExpect(status().isForbidden());
+        put(admin, path, Map.of("adminId", outsideAdmin.getUserId())).andExpect(status().isForbidden());
+        put(admin, path, Map.of("isActive", false)).andExpect(status().isForbidden());
+        put(admin, path, Map.of("description", "Updated")).andExpect(status().isOk());
+    }
+
+    @Test
+    void departmentAdminManagesOnlyTheirOwnCourses() throws Exception {
+        String foreign = course(otherDept, null);
+        String own = course(dept, null);
+        Map<String, Object> newCourse = Map.of("courseId", "C" + unique(), "courseCode", "C" + unique(),
+                "courseName", "Course", "departmentId", otherDept.getDepartmentId(),
+                "semesterOffered", 3, "credits", 3.0);
+
+        post(admin, "/courses", newCourse).andExpect(status().isForbidden());
+        put(admin, "/courses/" + foreign, Map.of("courseName", "Taken over")).andExpect(status().isForbidden());
+        call(admin, HttpMethod.DELETE, "/courses/" + foreign, null).andExpect(status().isForbidden());
+
+        put(admin, "/courses/" + own, Map.of("courseName", "Renamed")).andExpect(status().isOk());
+        call(admin, HttpMethod.DELETE, "/courses/" + own, null).andExpect(status().isNoContent());
+    }
+
     // ── Requests ─────────────────────────────────────────────────
 
     @Test
@@ -126,6 +162,15 @@ class AccessControlTest extends ApiIntegrationTest {
         int id = read(post(admin, "/penalties", body).andExpect(status().isCreated())).get("penaltyId").asInt();
         post(outsider, "/penalties/" + id + "/approve", null).andExpect(status().isForbidden());
         post(outsider, "/penalties/" + id + "/waive?reason=x", null).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void penaltyMustTargetTheStudentOnTheRequest() throws Exception {
+        String requestId = draft(student, requestBody("PERSONAL", student, equipment(dept, 2), 1, Map.of()));
+
+        post(user(TECHNICALOFFICER, dept), "/penalties", Map.of("requestId", requestId,
+                "studentId", user(STUDENT, otherDept).getUserId(), "penaltyType", "DAMAGE", "points", 100,
+                "reason", "wrong student")).andExpect(status().isBadRequest());
     }
 
     // ── Admin configuration routes used by the web and mobile apps ──
