@@ -195,7 +195,7 @@ public class AdminController {
     //  DEPARTMENT CONFIGURATION  (SYSTEMADMIN section)
     // ═════════════════════════════════════════════════════════════
 
-    @GetMapping("/configurations")
+    @GetMapping({"/configurations", "/config"})
     @Operation(
         summary = "Get all department configurations",
         description = "Returns configurations for all departments in a single call — useful for bulk review."
@@ -208,7 +208,7 @@ public class AdminController {
         );
     }
 
-    @PostMapping("/departments/{departmentId}/config")
+    @PostMapping({"/departments/{departmentId}/config", "/config/{departmentId}/initialize"})
     @Operation(
         summary = "Initialize department configuration",
         description = "Creates a default configuration record for a department. " +
@@ -225,7 +225,7 @@ public class AdminController {
         return created(config, "Department configuration initialized with system defaults");
     }
 
-    @GetMapping("/departments/{departmentId}/config")
+    @GetMapping({"/departments/{departmentId}/config", "/config/{departmentId}"})
     @Operation(
         summary = "Get configuration for a specific department",
         description = "Returns configuration if initialized, otherwise returns system defaults with isDefault=true."
@@ -238,7 +238,7 @@ public class AdminController {
         return ok(config, message);
     }
 
-    @PutMapping("/departments/{departmentId}/config")
+    @PutMapping({"/departments/{departmentId}/config", "/config/{departmentId}"})
     @Operation(
         summary = "Update department configuration",
         description = "Partially updates configuration. Only provided (non-null) fields are updated."
@@ -255,7 +255,7 @@ public class AdminController {
         return ok(config, "Department configuration updated successfully");
     }
 
-    @PostMapping("/departments/{departmentId}/config/reset")
+    @PostMapping({"/departments/{departmentId}/config/reset", "/config/{departmentId}/reset"})
     @Operation(
         summary = "Reset department configuration to system defaults",
         description = "Resets all configuration fields back to the v3.8 system default values."
@@ -275,7 +275,7 @@ public class AdminController {
     //  SYSTEM DEFAULT VALUES  (read-only reference endpoint)
     // ═════════════════════════════════════════════════════════════
 
-    @GetMapping("/configurations/defaults")
+    @GetMapping({"/configurations/defaults", "/config/system-defaults"})
     @Operation(
         summary = "Get system default configuration values",
         description = "Returns the v3.8 hardcoded default values used when no custom config exists."

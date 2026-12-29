@@ -1,5 +1,6 @@
 package com.equiphub.api.controller;
 
+import com.equiphub.api.exception.BadRequestException;
 import com.equiphub.api.dto.config.DepartmentConfigurationRequest;
 import com.equiphub.api.dto.config.DepartmentConfigurationResponse;
 import com.equiphub.api.dto.department.DepartmentResponse;
@@ -66,10 +67,10 @@ public class DepartmentAdminController {
     // ─────────────────────────────────────────────────────────────
     private UUID getCallerDepartmentId(CustomUserDetails currentUser) {
         if (currentUser.getRole() == User.Role.SYSTEMADMIN) {
-            throw new IllegalStateException("SYSTEMADMIN should use /api/v1/admin endpoints");
+            throw new BadRequestException("SYSTEMADMIN should use /api/v1/admin endpoints");
         }
         if (currentUser.getDepartmentId() == null) {
-            throw new RuntimeException("Your account has no department assigned. Contact SYSTEMADMIN.");
+            throw new BadRequestException("Your account has no department assigned. Contact SYSTEMADMIN.");
         }
         return UUID.fromString(currentUser.getDepartmentId());
     }
