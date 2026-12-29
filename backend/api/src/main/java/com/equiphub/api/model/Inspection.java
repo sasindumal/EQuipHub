@@ -70,6 +70,7 @@ public class Inspection extends BaseEntity {
     @Column(name = "inspectedat", nullable = false)
     private LocalDateTime inspectedAt;
 
+    /** Duplicates inspectionType; must be set because the column is NOT NULL. */
     @Enumerated(EnumType.STRING)
     @Column(name = "inspectionstatus", nullable = false, length = 50)
     private com.equiphub.api.model.InspectionType inspectionSType;

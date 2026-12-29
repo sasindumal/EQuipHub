@@ -1,7 +1,9 @@
 package com.equiphub.api.controller;
 
+import com.equiphub.api.exception.BadRequestException;
 import com.equiphub.api.dto.inspection.*;
 import com.equiphub.api.model.User;
+import com.equiphub.api.security.AccessGuard;
 import com.equiphub.api.security.CustomUserDetails;
 import com.equiphub.api.service.InspectionService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -32,6 +34,7 @@ import java.util.UUID;
 public class InspectionController {
 
     private final InspectionService inspectionService;
+    private final AccessGuard accessGuard;
 
     // ─────────────────────────────────────────────────────────────
     //  RESPONSE HELPERS (same pattern as EquipmentController)
@@ -60,7 +63,7 @@ public class InspectionController {
 
     private UUID callerDeptId(CustomUserDetails user) {
         if (user.getDepartmentId() == null)
-            throw new RuntimeException("Your account has no department assigned");
+            throw new BadRequestException("Your account has no department assigned");
         return UUID.fromString(user.getDepartmentId());
     }
 
@@ -80,6 +83,7 @@ public class InspectionController {
             @Valid @RequestBody IssueEquipmentDTO dto,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
 
+        accessGuard.requireRequest(currentUser, dto.getRequestId());
         List<InspectionResponseDTO> results =
                 inspectionService.issueEquipment(dto, currentUser.getUserId());
 
@@ -109,6 +113,7 @@ public class InspectionController {
             @Valid @RequestBody ReturnInspectionDTO dto,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
 
+        accessGuard.requireRequest(currentUser, dto.getRequestId());
         List<InspectionResponseDTO> results =
                 inspectionService.processReturn(dto, currentUser.getUserId());
 
@@ -158,8 +163,10 @@ public class InspectionController {
         description = "Returns both pre-issuance and post-return inspections for all items."
     )
     public ResponseEntity<Map<String, Object>> getByRequest(
-            @PathVariable String requestId) {
+            @PathVariable String requestId,
+            @AuthenticationPrincipal CustomUserDetails currentUser) {
 
+        accessGuard.requireRequest(currentUser, requestId);
         List<InspectionResponseDTO> inspections =
                 inspectionService.getInspectionsByRequest(requestId);
 
@@ -234,7 +241,8 @@ public class InspectionController {
             @AuthenticationPrincipal CustomUserDetails currentUser) {
 
         List<InspectionResponseDTO> results =
-                inspectionService.getUnacknowledgedDamage();
+                inspectionService.getUnacknowledgedDamage(
+                        currentUser.getRole() == User.Role.SYSTEMADMIN ? null : callerDeptId(currentUser));
 
         return ok(
             Map.of("inspections", results, "count", results.size()),

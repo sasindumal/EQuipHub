@@ -23,9 +23,8 @@ public interface PenaltyRepository extends JpaRepository<Penalty, Integer> {
     List<Penalty> findByStatus(PenaltyStatus status);
 
     @Query("SELECT COALESCE(SUM(p.points), 0) FROM Penalty p " +
-           "WHERE p.student.userId = :studentId AND p.status = :status")
-    int sumPointsByStudentAndStatus(@Param("studentId") UUID studentId,
-                                   @Param("status") PenaltyStatus status);
+           "WHERE p.student.userId = :studentId AND p.status IN ('APPROVED', 'REDUCED')")
+    int sumActivePoints(@Param("studentId") UUID studentId);
 
     @Query("SELECT p FROM Penalty p WHERE p.student.userId = :studentId " +
            "AND p.status IN :statuses ORDER BY p.createdAt DESC")

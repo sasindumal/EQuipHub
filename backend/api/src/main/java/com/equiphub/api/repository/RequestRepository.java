@@ -12,6 +12,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -24,12 +25,37 @@ public interface RequestRepository extends JpaRepository<Request, String> {
 
     List<Request> findByStudentUserIdAndStatus(UUID studentId, Request.RequestStatus status);
 
+    List<Request> findByStudentUserIdAndStatusIn(UUID studentId, Collection<Request.RequestStatus> statuses);
+
     // ── Find by department ──────────────────────────────────────
     Page<Request> findByDepartmentDepartmentId(UUID departmentId, Pageable pageable);
 
     List<Request> findByDepartmentDepartmentIdAndStatus(UUID departmentId, Request.RequestStatus status);
 
+    // ── Approval queues (most urgent first) ──────────────────────
+    List<Request> findByStatusInOrderByEmergencyDescPriorityLevelAscSubmittedAtAsc(
+            Collection<Request.RequestStatus> statuses);
+
+    List<Request> findByDepartmentDepartmentIdAndStatusInOrderByEmergencyDescPriorityLevelAscSubmittedAtAsc(
+            UUID departmentId, Collection<Request.RequestStatus> statuses);
+
+    /** Requests in the actor's department, plus any that name the actor personally. */
+    @Query("SELECT r FROM Request r LEFT JOIN r.course c " +
+           "WHERE r.status IN :statuses " +
+           "AND (r.department.departmentId = :departmentId " +
+           "     OR r.supervisor.userId = :actorId " +
+           "     OR r.instructor.userId = :actorId " +
+           "     OR c.lecturer.userId = :actorId) " +
+           "ORDER BY r.emergency DESC, r.priorityLevel ASC, r.submittedAt ASC")
+    List<Request> findApprovalCandidates(
+            @Param("actorId") UUID actorId,
+            @Param("departmentId") UUID departmentId,
+            @Param("statuses") Collection<Request.RequestStatus> statuses);
+
     // ── Find by status ───────────────────────────────────────────
+    Page<Request> findByDepartmentDepartmentIdAndStatus(
+            UUID departmentId, Request.RequestStatus status, Pageable pageable);
+
     Page<Request> findByStatus(Request.RequestStatus status, Pageable pageable);
 
     List<Request> findByStatusIn(List<Request.RequestStatus> statuses);
@@ -74,7 +100,7 @@ public interface RequestRepository extends JpaRepository<Request, String> {
     // ── SLA tracking ───────────────────────────────────────────
     @Query("SELECT r FROM Request r WHERE r.status IN :statuses " +
            "AND r.submittedAt IS NOT NULL " +
-           "AND FUNCTION('TIMESTAMPADD', HOUR, r.slaHours, r.submittedAt) < :now")
+           "AND timestampadd(hour, r.slaHours, r.submittedAt) < :now")
     List<Request> findSlaBreachedRequests(
             @Param("statuses") List<Request.RequestStatus> statuses,
             @Param("now") LocalDateTime now);

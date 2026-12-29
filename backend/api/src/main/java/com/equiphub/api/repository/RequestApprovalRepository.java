@@ -22,12 +22,6 @@ public interface RequestApprovalRepository extends JpaRepository<RequestApproval
 
     List<RequestApproval> findByActorId(UUID actorId);
 
-    // ── Pending approvals for a specific actor ────────────────────────────────
-    // BUG 1 FIX: 'PENDING' string literal → use derived query with enum param
-    List<RequestApproval> findByActorIdAndDecision(
-            UUID actorId,
-            RequestApproval.ApprovalDecision decision);
-
     // ── Pending approvals by actor role ──────────────────────────────────────
     // BUG 2 FIX: com.equiphub.api.model.ApprovalDecision does NOT exist —
     //            ApprovalDecision is a NESTED enum inside RequestApproval.
@@ -49,29 +43,6 @@ public interface RequestApprovalRepository extends JpaRepository<RequestApproval
             RequestApproval.ApprovalDecision excludeDecision);
 
     long countByRequestRequestId(String requestId);
-
-    // ── Pending approvals for a department ───────────────────────────────────
-    // BUG 4 FIX: inline enum path in JPQL → bind as :decision param
-    //            Also fixed: wrong class path for ApprovalDecision
-    @Query("SELECT ra FROM RequestApproval ra " +
-           "JOIN ra.request r " +
-           "WHERE ra.decision = :decision " +
-           "AND r.department.departmentId = :departmentId " +
-           "ORDER BY r.emergency DESC, r.priorityLevel ASC, r.submittedAt ASC")
-    List<RequestApproval> findPendingByDepartment(
-            @Param("departmentId") UUID departmentId,
-            @Param("decision") RequestApproval.ApprovalDecision decision);
-
-    // ── Count pending by stage for stats ─────────────────────────────────────
-    // BUG 5 FIX: inline enum path still present despite comment saying "FIXED"
-    //            Also fixed: department.id → department.departmentId
-    @Query("SELECT ra.approvalStage, COUNT(ra) FROM RequestApproval ra " +
-           "WHERE ra.request.department.departmentId = :departmentId " +
-           "AND ra.decision = :decision " +
-           "GROUP BY ra.approvalStage")
-    List<Object[]> countPendingByStageForDepartment(
-            @Param("departmentId") UUID departmentId,
-            @Param("decision") RequestApproval.ApprovalDecision decision);
 
     // ── Count by decision for stats ───────────────────────────────────────────
     // BUG 5b FIX: department.id → department.departmentId
