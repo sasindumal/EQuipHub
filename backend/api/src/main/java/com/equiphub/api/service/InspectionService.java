@@ -26,6 +26,7 @@ public class InspectionService {
     private final EquipmentRepository equipmentRepository;
     private final UserRepository userRepository;
     private final PenaltyRepository penaltyRepository;
+    private final NotificationService notificationService;
 
     // ═══════════════════════════════════════════════════════════
     //  1. ISSUE EQUIPMENT (Pre-issuance inspection + handover)
@@ -65,6 +66,7 @@ public class InspectionService {
             Inspection inspection = Inspection.builder()
                     .requestItem(item)
                     .inspectionType(com.equiphub.api.model.InspectionType.PREISSUANCE)
+                    .inspectionSType(com.equiphub.api.model.InspectionType.PREISSUANCE)
                     .inspectorId(inspectorId)
                     .conditionBefore(itemDto.getConditionBefore())
                     .notes(itemDto.getNotes())
@@ -79,9 +81,11 @@ public class InspectionService {
             item.setStatus(RequestItem.ItemStatus.ISSUED);
             requestItemRepository.save(item);
 
-            // Update equipment status to INUSE
+            // Equipment is INUSE only once every unit is handed out
             Equipment equipment = item.getEquipment();
-            equipment.setStatus(Equipment.EquipmentStatus.INUSE);
+            if (allUnitsIssued(equipment)) {
+                equipment.setStatus(Equipment.EquipmentStatus.INUSE);
+            }
             equipmentRepository.save(equipment);
 
             results.add(mapToResponse(inspection, inspector, item));
@@ -90,6 +94,9 @@ public class InspectionService {
         // Update request status to INUSE
         request.setStatus(Request.RequestStatus.INUSE);
         requestRepository.save(request);
+        notificationService.notifyCheckout(request, results.stream()
+                .map(InspectionResponseDTO::getEquipmentName)
+                .collect(Collectors.joining(", ")));
 
         log.info("[EQUIPMENT_ISSUED] Request {} — {} items issued by TO {}",
                 dto.getRequestId(), dto.getItems().size(), inspector.getEmail());
@@ -112,7 +119,6 @@ public class InspectionService {
 
         User inspector = findUserOrThrow(inspectorId);
         List<InspectionResponseDTO> results = new ArrayList<>();
-        boolean anyDamage = false;
 
         for (ReturnInspectionDTO.ItemReturnInspection itemDto : dto.getItems()) {
             RequestItem item = findRequestItemOrThrow(itemDto.getRequestItemId());
@@ -138,12 +144,11 @@ public class InspectionService {
             boolean penaltyApplicable = damaged || (conditionDropped &&
                     (conditionBefore - itemDto.getConditionAfter()) > 20);
 
-            if (damaged) anyDamage = true;
-
             // Create POST-RETURN inspection
             Inspection inspection = Inspection.builder()
                     .requestItem(item)
                     .inspectionType(com.equiphub.api.model.InspectionType.POSTRETURN)
+                    .inspectionSType(com.equiphub.api.model.InspectionType.POSTRETURN)
                     .inspectorId(inspectorId)
                     .conditionBefore(conditionBefore)
                     .conditionAfter(itemDto.getConditionAfter())
@@ -174,7 +179,8 @@ public class InspectionService {
                 equipment.setConditionNotes("Damaged during use — " +
                         (itemDto.getDamageDescription() != null
                                 ? itemDto.getDamageDescription() : "See inspection report"));
-            } else {
+            } else if (equipment.getStatus() == Equipment.EquipmentStatus.INUSE
+                    && !allUnitsIssued(equipment)) {
                 equipment.setStatus(Equipment.EquipmentStatus.AVAILABLE);
             }
             equipmentRepository.save(equipment);
@@ -188,18 +194,21 @@ public class InspectionService {
             results.add(mapToResponse(inspection, inspector, item));
         }
 
-        // Update request status
-        boolean allReturned = requestItemRepository
-                .findByRequestRequestIdOrderByRequestItemIdAsc(request.getRequestId())
-                .stream().allMatch(i ->
-                        i.getStatus() == RequestItem.ItemStatus.RETURNED
-                     || i.getStatus() == RequestItem.ItemStatus.DAMAGED);
+        // Update request status. Items may come back over several visits, so look at
+        // all of them; items that were never handed out do not hold the request open.
+        List<RequestItem> allItems = requestItemRepository
+                .findByRequestRequestIdOrderByRequestItemIdAsc(request.getRequestId());
+        boolean allReturned = allItems.stream()
+                .noneMatch(i -> i.getStatus() == RequestItem.ItemStatus.ISSUED);
+        boolean anyDamage = allItems.stream()
+                .anyMatch(i -> i.getStatus() == RequestItem.ItemStatus.DAMAGED);
 
         if (allReturned) {
             request.setStatus(anyDamage
                     ? Request.RequestStatus.PENALTYASSESSED
                     : Request.RequestStatus.RETURNED);
             request.setReturnedAt(LocalDateTime.now());
+            notificationService.notifyReturnCompleted(request, anyDamage);
         }
         requestRepository.save(request);
 
@@ -279,11 +288,13 @@ public class InspectionService {
     }
 
     // ═══════════════════════════════════════════════════════════
-    //  7. GET UNACKNOWLEDGED DAMAGE INSPECTIONS
+    //  7. GET UNACKNOWLEDGED DAMAGE INSPECTIONS (null departmentId = all)
     // ═══════════════════════════════════════════════════════════
     @Transactional(readOnly = true)
-    public List<InspectionResponseDTO> getUnacknowledgedDamage() {
+    public List<InspectionResponseDTO> getUnacknowledgedDamage(UUID departmentId) {
         return inspectionRepository.findUnacknowledgedDamage(com.equiphub.api.model.InspectionType.POSTRETURN).stream()
+                .filter(i -> departmentId == null || i.getRequestItem().getRequest()
+                        .getDepartment().getDepartmentId().equals(departmentId))
                 .map(i -> {
                     User inspector = userRepository.findById(i.getInspectorId()).orElse(null);
                     return mapToResponse(i, inspector, i.getRequestItem());
@@ -297,7 +308,7 @@ public class InspectionService {
     @Transactional(readOnly = true)
     public InspectionSummaryDTO getDepartmentInspectionStats(UUID departmentId) {
         List<Object[]> byType = inspectionRepository.countByTypeForDepartment(departmentId);
-        Object[] avgScores = inspectionRepository.avgConditionScoresForDepartment(departmentId);
+        Object[] avgScores = inspectionRepository.avgConditionScoresForDepartment(departmentId).get(0);
         List<Object[]> byDamage = inspectionRepository.countByDamageLevelForDepartment(departmentId);
 
         Map<String, Long> typeMap = new HashMap<>();
@@ -332,6 +343,11 @@ public class InspectionService {
     // ───────────────────────────────────────────────────────────
     //  PRIVATE HELPERS
     // ───────────────────────────────────────────────────────────
+
+    private boolean allUnitsIssued(Equipment equipment) {
+        int total = equipment.getTotalQuantity() != null ? equipment.getTotalQuantity() : 1;
+        return requestItemRepository.sumIssuedQuantity(equipment.getEquipmentId()) >= total;
+    }
 
     private void createDamagePenalty(Request request, RequestItem item,
                                      Inspection inspection,

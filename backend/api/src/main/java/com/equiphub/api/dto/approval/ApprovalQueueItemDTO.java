@@ -31,6 +31,7 @@ public class ApprovalQueueItemDTO {
     private Boolean slaBreached;
     private Request.RequestStatus currentStatus;
     private String pendingStage;
+    private String currentStage; // same value; the name the web and mobile apps read
     private Integer totalItems;
     private Integer totalQuantity;
     private List<String> equipmentNames;

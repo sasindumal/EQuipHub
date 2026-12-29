@@ -1,5 +1,7 @@
 package com.equiphub.api.service;
 
+import com.equiphub.api.exception.BadRequestException;
+import com.equiphub.api.exception.ResourceNotFoundException;
 import com.equiphub.api.dto.request.*;
 import com.equiphub.api.model.*;
 import com.equiphub.api.repository.*;
@@ -28,6 +30,8 @@ public class RequestService {
     private final DepartmentRepository      departmentRepository;
     private final CourseRepository           courseRepository;
     private final EquipmentRepository       equipmentRepository;
+    private final ApprovalService           approvalService;
+    private final PenaltyService            penaltyService;
 
     // Active statuses for overlap detection
     private static final List<Request.RequestStatus> ACTIVE_STATUSES = List.of(
@@ -62,39 +66,41 @@ public class RequestService {
     @Transactional
     public RequestResponseDTO createRequest(CreateRequestDTO dto, UUID submitterId) {
         if (!dto.getToDateTime().isAfter(dto.getFromDateTime())) {
-            throw new RuntimeException("End date must be after start date");
+            throw new BadRequestException("End date must be after start date");
         }
 
         User student = userRepository.findById(dto.getStudentId())
-                .orElseThrow(() -> new RuntimeException("Student not found: " + dto.getStudentId()));
+                .orElseThrow(() -> new ResourceNotFoundException("Student not found: " + dto.getStudentId()));
+
+        requireBorrowingAllowed(student);
 
         User submitter = userRepository.findById(submitterId)
-                .orElseThrow(() -> new RuntimeException("Submitter not found: " + submitterId));
+                .orElseThrow(() -> new ResourceNotFoundException("Submitter not found: " + submitterId));
 
         Department department = departmentRepository.findById(dto.getDepartmentId())
-                .orElseThrow(() -> new RuntimeException("Department not found: " + dto.getDepartmentId()));
+                .orElseThrow(() -> new ResourceNotFoundException("Department not found: " + dto.getDepartmentId()));
 
         if (Boolean.TRUE.equals(dto.getIsEmergency())
                 && (dto.getEmergencyJustification() == null || dto.getEmergencyJustification().isBlank())) {
-            throw new RuntimeException("Emergency justification is required for emergency requests");
+            throw new BadRequestException("Emergency justification is required for emergency requests");
         }
 
         Course course = null;
         if (dto.getCourseId() != null && !dto.getCourseId().isBlank()) {
             course = courseRepository.findById(dto.getCourseId())
-                    .orElseThrow(() -> new RuntimeException("Course not found: " + dto.getCourseId()));
+                    .orElseThrow(() -> new ResourceNotFoundException("Course not found: " + dto.getCourseId()));
         }
 
         User supervisor = null;
         if (dto.getSupervisorId() != null) {
             supervisor = userRepository.findById(dto.getSupervisorId())
-                    .orElseThrow(() -> new RuntimeException("Supervisor not found: " + dto.getSupervisorId()));
+                    .orElseThrow(() -> new ResourceNotFoundException("Supervisor not found: " + dto.getSupervisorId()));
         }
 
         User instructor = null;
         if (dto.getInstructorId() != null) {
             instructor = userRepository.findById(dto.getInstructorId())
-                    .orElseThrow(() -> new RuntimeException("Instructor not found: " + dto.getInstructorId()));
+                    .orElseThrow(() -> new ResourceNotFoundException("Instructor not found: " + dto.getInstructorId()));
         }
 
         validateRequestTypeRequirements(dto);
@@ -137,8 +143,10 @@ public class RequestService {
         Request request = findRequest(requestId);
 
         if (request.getStatus() != Request.RequestStatus.DRAFT) {
-            throw new RuntimeException("Only DRAFT requests can be submitted. Current status: " + request.getStatus());
+            throw new BadRequestException("Only DRAFT requests can be submitted. Current status: " + request.getStatus());
         }
+
+        requireBorrowingAllowed(request.getStudent());
 
         // Validate equipment availability (status + quantity) for every item
         List<RequestItem> items = requestItemRepository.findByRequestRequestId(requestId);
@@ -156,6 +164,13 @@ public class RequestService {
 
         Request updated = requestRepository.save(request);
         log.info("[REQUEST_SUBMIT] {} status → {} by {}", requestId, nextStatus, submitterId);
+
+        // Eligible COURSEWORK is approved straight away; everything else waits for an approver
+        boolean autoApproved = request.getRequestType() == Request.RequestType.COURSEWORK
+                && approvalService.attemptAutoApproval(requestId).isAutoApproved();
+        if (!autoApproved) {
+            approvalService.notifyApprovers(updated);
+        }
 
         List<RequestApproval> approvals = approvalRepository.findByRequestRequestIdOrderByDecidedAtAsc(requestId);
         return mapToResponse(updated, items, approvals);
@@ -201,11 +216,15 @@ public class RequestService {
     }
 
     // ──────────────────────────────────────────────────────────────
-    //  GET REQUESTS BY STATUS
+    //  GET REQUESTS BY STATUS (null departmentId = all departments)
     // ──────────────────────────────────────────────────────────────
     @Transactional(readOnly = true)
-    public Page<RequestResponseDTO> getRequestsByStatus(Request.RequestStatus status, Pageable pageable) {
-        return requestRepository.findByStatus(status, pageable)
+    public Page<RequestResponseDTO> getRequestsByStatus(Request.RequestStatus status, UUID departmentId,
+                                                        Pageable pageable) {
+        Page<Request> page = departmentId == null
+                ? requestRepository.findByStatus(status, pageable)
+                : requestRepository.findByDepartmentDepartmentIdAndStatus(departmentId, status, pageable);
+        return page
                 .map(request -> {
                     List<RequestItem> items = requestItemRepository.findByRequestRequestId(request.getRequestId());
                     List<RequestApproval> approvals = approvalRepository
@@ -222,7 +241,7 @@ public class RequestService {
         Request request = findRequest(requestId);
 
         if (request.getStatus() != Request.RequestStatus.DRAFT) {
-            throw new RuntimeException("Only DRAFT requests can be updated. Current status: " + request.getStatus());
+            throw new BadRequestException("Only DRAFT requests can be updated. Current status: " + request.getStatus());
         }
 
         if (dto.getFromDateTime() != null)           request.setFromDateTime(dto.getFromDateTime());
@@ -234,17 +253,17 @@ public class RequestService {
 
         if (dto.getCourseId() != null && !dto.getCourseId().isBlank()) {
             Course course = courseRepository.findById(dto.getCourseId())
-                    .orElseThrow(() -> new RuntimeException("Course not found: " + dto.getCourseId()));
+                    .orElseThrow(() -> new ResourceNotFoundException("Course not found: " + dto.getCourseId()));
             request.setCourse(course);
         }
         if (dto.getSupervisorId() != null) {
             User supervisor = userRepository.findById(dto.getSupervisorId())
-                    .orElseThrow(() -> new RuntimeException("Supervisor not found: " + dto.getSupervisorId()));
+                    .orElseThrow(() -> new ResourceNotFoundException("Supervisor not found: " + dto.getSupervisorId()));
             request.setSupervisor(supervisor);
         }
         if (dto.getInstructorId() != null) {
             User instructor = userRepository.findById(dto.getInstructorId())
-                    .orElseThrow(() -> new RuntimeException("Instructor not found: " + dto.getInstructorId()));
+                    .orElseThrow(() -> new ResourceNotFoundException("Instructor not found: " + dto.getInstructorId()));
             request.setInstructor(instructor);
         }
 
@@ -258,7 +277,7 @@ public class RequestService {
 
         if (request.getToDateTime() != null && request.getFromDateTime() != null
                 && !request.getToDateTime().isAfter(request.getFromDateTime())) {
-            throw new RuntimeException("End date must be after start date");
+            throw new BadRequestException("End date must be after start date");
         }
 
         Request updated = requestRepository.save(request);
@@ -283,7 +302,7 @@ public class RequestService {
         );
 
         if (!cancellableStatuses.contains(request.getStatus())) {
-            throw new RuntimeException("Cannot cancel request in status: " + request.getStatus());
+            throw new BadRequestException("Cannot cancel request in status: " + request.getStatus());
         }
 
         request.setStatus(Request.RequestStatus.CANCELLED);
@@ -320,17 +339,20 @@ public class RequestService {
     }
 
     // ──────────────────────────────────────────────────────────────
-    //  GET SLA-BREACHED REQUESTS
+    //  GET SLA-BREACHED REQUESTS (null departmentId = all departments)
     // ──────────────────────────────────────────────────────────────
     @Transactional(readOnly = true)
-    public List<RequestResponseDTO> getSlaBreachedRequests() {
+    public List<RequestResponseDTO> getSlaBreachedRequests(UUID departmentId) {
         List<Request.RequestStatus> pendingStatuses = List.of(
                 Request.RequestStatus.PENDINGAPPROVAL,
                 Request.RequestStatus.PENDINGRECOMMENDATION
         );
         List<Request> breached = requestRepository.findSlaBreachedRequests(
                 pendingStatuses, LocalDateTime.now());
-        return breached.stream().map(request -> {
+        return breached.stream()
+                .filter(request -> departmentId == null
+                        || request.getDepartment().getDepartmentId().equals(departmentId))
+                .map(request -> {
             List<RequestItem> items = requestItemRepository.findByRequestRequestId(request.getRequestId());
             List<RequestApproval> approvals = approvalRepository
                     .findByRequestRequestIdOrderByDecidedAtAsc(request.getRequestId());
@@ -362,7 +384,14 @@ public class RequestService {
 
     private Request findRequest(String requestId) {
         return requestRepository.findById(requestId)
-                .orElseThrow(() -> new RuntimeException("Request not found: " + requestId));
+                .orElseThrow(() -> new ResourceNotFoundException("Request not found: " + requestId));
+    }
+
+    private void requireBorrowingAllowed(User student) {
+        if (!penaltyService.canStudentBorrow(student.getUserId())) {
+            throw new BadRequestException(
+                    "Borrowing is restricted because the student has too many penalty points");
+        }
     }
 
     private void validateRequestTypeRequirements(CreateRequestDTO dto) {
@@ -419,11 +448,11 @@ public class RequestService {
                                                 LocalDateTime to) {
         // 1. Status check (unchanged)
         if (equipment.getStatus() != Equipment.EquipmentStatus.AVAILABLE) {
-            throw new RuntimeException("Equipment '" + equipment.getName() +
+            throw new BadRequestException("Equipment '" + equipment.getName() +
                     "' is not available. Current status: " + equipment.getStatus());
         }
         if (Boolean.TRUE.equals(equipment.getRetired())) {
-            throw new RuntimeException("Equipment '" + equipment.getName() + "' is retired");
+            throw new BadRequestException("Equipment '" + equipment.getName() + "' is retired");
         }
 
         // 2. Bug-3 fix: quantity check
@@ -435,7 +464,7 @@ public class RequestService {
         int available = total - committed;
 
         if (available < item.getQuantityRequested()) {
-            throw new RuntimeException(
+            throw new BadRequestException(
                     "Only " + available + " unit(s) of '" + equipment.getName() +
                     "' available in the requested time window (" +
                     total + " total, " + committed + " already committed), " +
@@ -447,7 +476,7 @@ public class RequestService {
         List<RequestItem> items = new ArrayList<>();
         for (RequestItemDTO dto : itemDTOs) {
             Equipment equipment = equipmentRepository.findById(dto.getEquipmentId())
-                    .orElseThrow(() -> new RuntimeException("Equipment not found: " + dto.getEquipmentId()));
+                    .orElseThrow(() -> new ResourceNotFoundException("Equipment not found: " + dto.getEquipmentId()));
 
             RequestItem item = RequestItem.builder()
                     .request(request)

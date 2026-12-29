@@ -1,6 +1,7 @@
 package com.equiphub.api.controller;
 
 import com.equiphub.api.dto.penalty.*;
+import com.equiphub.api.security.AccessGuard;
 import com.equiphub.api.security.CustomUserDetails;
 import com.equiphub.api.service.PenaltyService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -25,6 +26,7 @@ import java.util.UUID;
 public class PenaltyController {
 
     private final PenaltyService penaltyService;
+    private final AccessGuard accessGuard;
 
     // ── 1. Create penalty ────────────────────────────────────
     @PostMapping
@@ -34,6 +36,7 @@ public class PenaltyController {
             @Valid @RequestBody CreatePenaltyDTO dto,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
 
+        accessGuard.requireRequest(userDetails, dto.getRequestId());
         UUID issuedById = userDetails.getUserId();
         log.info("[PENALTY] Creating {} penalty for student {} by {}",
                 dto.getPenaltyType(), dto.getStudentId(), userDetails.getEmail());
@@ -50,6 +53,7 @@ public class PenaltyController {
             @PathVariable Integer penaltyId,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
 
+        accessGuard.requirePenalty(userDetails, penaltyId);
         UUID approvedById = userDetails.getUserId();
         return ResponseEntity.ok(penaltyService.approvePenalty(penaltyId, approvedById));
     }
@@ -63,6 +67,7 @@ public class PenaltyController {
             @RequestParam String reason,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
 
+        accessGuard.requirePenalty(userDetails, penaltyId);
         UUID waivedById = userDetails.getUserId();
         return ResponseEntity.ok(penaltyService.waivePenalty(penaltyId, waivedById, reason));
     }
@@ -72,7 +77,9 @@ public class PenaltyController {
     @PreAuthorize("hasAnyRole('STUDENT','TECHNICALOFFICER','DEPARTMENTADMIN','HEADOFDEPARTMENT','SYSTEMADMIN')")
     @Operation(summary = "Get all penalties for a student")
     public ResponseEntity<List<PenaltyResponseDTO>> getStudentPenalties(
-            @PathVariable UUID studentId) {
+            @PathVariable UUID studentId,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        accessGuard.requireStudent(userDetails, studentId);
         return ResponseEntity.ok(penaltyService.getStudentPenalties(studentId));
     }
 
@@ -81,7 +88,9 @@ public class PenaltyController {
     @PreAuthorize("hasAnyRole('STUDENT','TECHNICALOFFICER','DEPARTMENTADMIN','HEADOFDEPARTMENT','SYSTEMADMIN')")
     @Operation(summary = "Get penalty summary with level and borrowing status")
     public ResponseEntity<StudentPenaltySummaryDTO> getStudentSummary(
-            @PathVariable UUID studentId) {
+            @PathVariable UUID studentId,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        accessGuard.requireStudent(userDetails, studentId);
         return ResponseEntity.ok(penaltyService.getStudentSummary(studentId));
     }
 
@@ -98,7 +107,9 @@ public class PenaltyController {
     @PreAuthorize("hasAnyRole('HEADOFDEPARTMENT','DEPARTMENTADMIN','SYSTEMADMIN')")
     @Operation(summary = "Get all penalties for a department")
     public ResponseEntity<List<PenaltyResponseDTO>> getDepartmentPenalties(
-            @PathVariable UUID departmentId) {
+            @PathVariable UUID departmentId,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        accessGuard.requireDepartment(userDetails, departmentId);
         return ResponseEntity.ok(penaltyService.getDepartmentPenalties(departmentId));
     }
 
@@ -107,7 +118,9 @@ public class PenaltyController {
     @PreAuthorize("hasAnyRole('HEADOFDEPARTMENT','DEPARTMENTADMIN','SYSTEMADMIN')")
     @Operation(summary = "Get pending penalties for a department")
     public ResponseEntity<List<PenaltyResponseDTO>> getDepartmentPendingPenalties(
-            @PathVariable UUID departmentId) {
+            @PathVariable UUID departmentId,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        accessGuard.requireDepartment(userDetails, departmentId);
         return ResponseEntity.ok(penaltyService.getDepartmentPendingPenalties(departmentId));
     }
 
@@ -133,6 +146,7 @@ public class PenaltyController {
             @Valid @RequestBody AppealDecisionDTO dto,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
 
+        accessGuard.requirePenalty(userDetails, penaltyId);
         UUID decidedById = userDetails.getUserId();
         return ResponseEntity.ok(penaltyService.decideAppeal(penaltyId, dto, decidedById));
     }

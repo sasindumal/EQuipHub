@@ -1,8 +1,10 @@
 package com.equiphub.api.controller;
 
+import com.equiphub.api.exception.BadRequestException;
 import com.equiphub.api.dto.request.*;
 import com.equiphub.api.model.Request;
 import com.equiphub.api.model.User;
+import com.equiphub.api.security.AccessGuard;
 import com.equiphub.api.security.CustomUserDetails;
 import com.equiphub.api.service.RequestService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -36,6 +38,7 @@ import java.util.*;
 public class RequestController {
 
     private final RequestService requestService;
+    private final AccessGuard accessGuard;
 
     // Bug fix #2: Whitelist of allowed sort fields to prevent PropertyReferenceException (500)
     // when an invalid field name is passed as a ?sortBy= query parameter.
@@ -78,9 +81,14 @@ public class RequestController {
         return targetDeptId.toString().equals(user.getDepartmentId());
     }
 
+    /** Null (all departments) for system admins, otherwise the caller's department. */
+    private UUID departmentScope(CustomUserDetails user) {
+        return user.getRole() == User.Role.SYSTEMADMIN ? null : callerDeptId(user);
+    }
+
     private UUID callerDeptId(CustomUserDetails user) {
         if (user.getDepartmentId() == null)
-            throw new RuntimeException("Your account has no department assigned");
+            throw new BadRequestException("Your account has no department assigned");
         return UUID.fromString(user.getDepartmentId());
     }
 
@@ -127,6 +135,7 @@ public class RequestController {
             @PathVariable String requestId,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
 
+        accessGuard.requireRequest(currentUser, requestId);
         RequestResponseDTO submitted = requestService.submitRequest(requestId, currentUser.getUserId());
         log.info("[REQ_SUBMIT] {} submitted by {}", requestId, currentUser.getEmail());
         return ok(submitted, "Request submitted for approval. Status: " + submitted.getStatus());
@@ -142,18 +151,8 @@ public class RequestController {
             @PathVariable String requestId,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
 
+        accessGuard.requireRequest(currentUser, requestId);
         RequestResponseDTO request = requestService.getRequestById(requestId);
-
-        if (currentUser.getRole() == User.Role.STUDENT
-                && !request.getStudentId().equals(currentUser.getUserId())) {
-            return forbidden("You can only view your own requests");
-        }
-
-        if (!currentUser.isAdmin() && currentUser.getRole() != User.Role.STUDENT
-                && !hasRequestAccess(currentUser, request.getDepartmentId())) {
-            return forbidden("You can only view requests in your department");
-        }
-
         return ok(request, "Request retrieved successfully");
     }
 
@@ -341,7 +340,8 @@ public class RequestController {
         }
 
         Pageable pageable = PageRequest.of(page, Math.min(size, 100), Sort.by("createdAt").descending());
-        Page<RequestResponseDTO> requests = requestService.getRequestsByStatus(requestStatus, pageable);
+        Page<RequestResponseDTO> requests = requestService.getRequestsByStatus(
+                requestStatus, departmentScope(currentUser), pageable);
         return ok(
             Map.of("requests",      requests.getContent(),
                    "totalElements", requests.getTotalElements(),
@@ -365,12 +365,7 @@ public class RequestController {
             @Valid @RequestBody UpdateRequestDTO request,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
 
-        RequestResponseDTO existing = requestService.getRequestById(requestId);
-        if (currentUser.getRole() == User.Role.STUDENT
-                && !existing.getStudentId().equals(currentUser.getUserId())) {
-            return forbidden("You can only update your own requests");
-        }
-
+        accessGuard.requireRequest(currentUser, requestId);
         RequestResponseDTO updated = requestService.updateRequest(requestId, request, currentUser.getUserId());
         return ok(updated, "Request updated successfully");
     }
@@ -388,12 +383,7 @@ public class RequestController {
             @PathVariable String requestId,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
 
-        RequestResponseDTO existing = requestService.getRequestById(requestId);
-        if (currentUser.getRole() == User.Role.STUDENT
-                && !existing.getStudentId().equals(currentUser.getUserId())) {
-            return forbidden("You can only cancel your own requests");
-        }
-
+        accessGuard.requireRequest(currentUser, requestId);
         RequestResponseDTO cancelled = requestService.cancelRequest(requestId, currentUser.getUserId());
         log.info("[REQ_CANCEL] {} cancelled by {}", requestId, currentUser.getEmail());
         return ok(cancelled, "Request cancelled successfully");
@@ -427,8 +417,9 @@ public class RequestController {
     @GetMapping("/sla-breached")
     @PreAuthorize("hasAnyRole('DEPARTMENTADMIN','HEADOFDEPARTMENT','SYSTEMADMIN')")
     @Operation(summary = "Get SLA-breached requests")
-    public ResponseEntity<Map<String, Object>> getSlaBreachedRequests() {
-        List<RequestResponseDTO> breached = requestService.getSlaBreachedRequests();
+    public ResponseEntity<Map<String, Object>> getSlaBreachedRequests(
+            @AuthenticationPrincipal CustomUserDetails currentUser) {
+        List<RequestResponseDTO> breached = requestService.getSlaBreachedRequests(departmentScope(currentUser));
         return ok(
             Map.of("requests", breached, "count", breached.size()),
             breached.isEmpty() ? "No SLA breaches" :

@@ -27,6 +27,8 @@ public class CourseCreateRequestDTO {
     @NotNull
     private UUID departmentId;
 
+    private UUID lecturerId;
+
     @NotNull
     @Min(1)
     @Max(8)
