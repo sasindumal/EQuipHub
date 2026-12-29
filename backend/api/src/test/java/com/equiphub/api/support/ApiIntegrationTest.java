@@ -8,6 +8,7 @@ import com.equiphub.api.repository.DepartmentRepository;
 import com.equiphub.api.repository.EquipmentCategoryRepository;
 import com.equiphub.api.repository.EquipmentRepository;
 import com.equiphub.api.repository.UserRepository;
+import com.equiphub.api.security.CustomUserDetails;
 import com.equiphub.api.security.jwt.JwtUtils;
 import com.equiphub.api.service.EmailService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -25,6 +26,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
@@ -61,9 +63,11 @@ public abstract class ApiIntegrationTest {
     // ── HTTP ─────────────────────────────────────────────────────
 
     protected ResultActions call(User as, HttpMethod method, String path, Object body) throws Exception {
-        String token = as == null ? null
-                : jwtUtils.generateTokenFromUserDetails(as.getUserId(), as.getEmail(), as.getRole().name());
-        return callWithToken(token, method, path, body);
+        return callWithToken(as == null ? null : token(as), method, path, body);
+    }
+
+    protected String token(User user) {
+        return jwtUtils.generateToken(CustomUserDetails.build(user), Instant.now());
     }
 
     protected ResultActions callWithToken(String token, HttpMethod method, String path, Object body) throws Exception {
@@ -84,6 +88,10 @@ public abstract class ApiIntegrationTest {
 
     protected JsonNode read(ResultActions result) throws Exception {
         return json.readTree(result.andReturn().getResponse().getContentAsString());
+    }
+
+    protected ResultActions put(User as, String path, Object body) throws Exception {
+        return call(as, HttpMethod.PUT, path, body);
     }
 
     // ── Fixtures ─────────────────────────────────────────────────
