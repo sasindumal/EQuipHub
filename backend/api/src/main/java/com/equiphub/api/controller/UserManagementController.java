@@ -237,6 +237,10 @@ public class UserManagementController {
                 && currentUser.getRole() != User.Role.SYSTEMADMIN) {
             return forbidden("Only a system admin can grant the SYSTEMADMIN role");
         }
+        if (request.getDepartmentId() != null
+                && !hasAccessToDepartment(currentUser, UUID.fromString(request.getDepartmentId()))) {
+            return forbidden("You can only assign users to your own department");
+        }
         UserResponse updated = userManagementService.updateUser(userId, request, currentUser.getUserId());
         log.info("[USER_UPDATE] userId={} by {}", userId, currentUser.getEmail());
         return ok(updated, "User updated successfully");

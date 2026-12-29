@@ -1,5 +1,8 @@
 package com.equiphub.api.controller;
 
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import com.equiphub.api.security.CustomUserDetails;
+import com.equiphub.api.security.AccessGuard;
 import com.equiphub.api.dto.CourseCreateRequestDTO;
 import com.equiphub.api.dto.CourseResponseDTO;
 import com.equiphub.api.dto.CourseUpdateRequestDTO;
@@ -25,14 +28,17 @@ import java.util.UUID;
 public class CourseController {
 
     private final CourseService courseService;
+    private final AccessGuard accessGuard;
 
     // ── 1. Create ─────────────────────────────────────────────────────
     @PostMapping
     @PreAuthorize("hasAnyRole('DEPARTMENTADMIN','SYSTEMADMIN')")
     @Operation(summary = "Create a course",
-               description = "Department Admin or System Admin only")
+               description = "Department Admin (own department) or System Admin only")
     public ResponseEntity<CourseResponseDTO> createCourse(
-            @Valid @RequestBody CourseCreateRequestDTO dto) {
+            @Valid @RequestBody CourseCreateRequestDTO dto,
+            @AuthenticationPrincipal CustomUserDetails currentUser) {
+        accessGuard.requireDepartment(currentUser, dto.getDepartmentId());
         log.info("[COURSE] Creating course: {}", dto.getCourseCode());
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(courseService.createCourse(dto));
@@ -73,7 +79,9 @@ public class CourseController {
                description = "Partial update — only provided fields are changed")
     public ResponseEntity<CourseResponseDTO> updateCourse(
             @PathVariable String courseId,
-            @Valid @RequestBody CourseUpdateRequestDTO dto) {
+            @Valid @RequestBody CourseUpdateRequestDTO dto,
+            @AuthenticationPrincipal CustomUserDetails currentUser) {
+        accessGuard.requireCourse(currentUser, courseId);
         log.info("[COURSE] Updating course: {}", courseId);
         return ResponseEntity.ok(courseService.updateCourse(courseId, dto));
     }
@@ -82,9 +90,11 @@ public class CourseController {
     @DeleteMapping("/{courseId}")
     @PreAuthorize("hasAnyRole('DEPARTMENTADMIN','SYSTEMADMIN')")
     @Operation(summary = "Delete a course",
-               description = "Permanently removes the course. Existing requests that reference this course are NOT affected (FK is preserved at DB level).")
+               description = "Permanently removes the course. Refused with 409 while requests or other records still use it.")
     public ResponseEntity<Void> deleteCourse(
-            @PathVariable String courseId) {
+            @PathVariable String courseId,
+            @AuthenticationPrincipal CustomUserDetails currentUser) {
+        accessGuard.requireCourse(currentUser, courseId);
         log.info("[COURSE] Deleting course: {}", courseId);
         courseService.deleteCourse(courseId);
         return ResponseEntity.noContent().build();

@@ -1,5 +1,7 @@
 package com.equiphub.api.security;
 
+import com.equiphub.api.repository.CourseRepository;
+import com.equiphub.api.model.Course;
 import com.equiphub.api.exception.ResourceNotFoundException;
 import com.equiphub.api.model.Penalty;
 import com.equiphub.api.model.Request;
@@ -23,6 +25,7 @@ public class AccessGuard {
 
     private final RequestRepository requestRepository;
     private final PenaltyRepository penaltyRepository;
+    private final CourseRepository courseRepository;
 
     /** System admins may use any department; everyone else only their own. */
     public void requireDepartment(CustomUserDetails user, UUID departmentId) {
@@ -57,6 +60,14 @@ public class AccessGuard {
         Penalty penalty = penaltyRepository.findById(penaltyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Penalty", "id", penaltyId));
         requireDepartment(user, penalty.getRequest().getDepartment().getDepartmentId());
+    }
+
+    /** Course editors work only within the department that offers the course. */
+    @Transactional(readOnly = true)
+    public void requireCourse(CustomUserDetails user, String courseId) {
+        Course course = courseRepository.findById(courseId)
+                .orElseThrow(() -> new ResourceNotFoundException("Course", "courseId", courseId));
+        requireDepartment(user, course.getDepartment().getDepartmentId());
     }
 
     /** Students may read only their own records; staff are limited by role checks. */
