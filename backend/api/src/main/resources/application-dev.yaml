@@ -79,3 +79,9 @@ management:
   endpoint:
     health:
       show-details: always
+
+# Well-known admin for local development only
+app:
+  first-admin:
+    email: admin@equiphub.test
+    password: Admin@1234

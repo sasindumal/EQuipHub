@@ -53,10 +53,13 @@ jwt:
   access-token-expiration: 60000  # 1 minute for tests
   refresh-token-expiration: 120000  # 2 minutes for tests
 
-# Disable CORS checks in tests
 cors:
-  allowed-origins: "*"
-  allow-credentials: false
+  allowed-origins: "https://web.example.test"
+
+app:
+  first-admin:
+    email: first.admin@example.test
+    password: "Configured#1"
 
 # Minimal logging in tests
 logging:
