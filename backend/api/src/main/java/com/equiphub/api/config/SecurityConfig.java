@@ -46,7 +46,8 @@ public class SecurityConfig {
                 .authenticationEntryPoint(jwtAuthenticationEntryPoint))
             .authorizeHttpRequests(auth -> auth
                 // ── Authenticated auth endpoints FIRST (before /auth/** wildcard) ──
-                .requestMatchers("/auth/me", "/auth/refresh", "/auth/logout")
+                // /auth/refresh is public: it validates the (possibly expired) token itself
+                .requestMatchers("/auth/me", "/auth/logout")
                     .authenticated()
 
                 // ── Public endpoints - NO AUTHENTICATION REQUIRED ──

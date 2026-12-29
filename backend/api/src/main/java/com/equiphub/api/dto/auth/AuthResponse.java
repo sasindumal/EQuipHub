@@ -14,5 +14,8 @@ public class AuthResponse {
     private String firstName;
     private String lastName;
     private String role;
+    private String departmentId;
+    private String indexNumber;
+    private String status;
     private Date expiresIn;
 }

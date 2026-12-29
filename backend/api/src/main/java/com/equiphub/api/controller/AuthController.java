@@ -3,6 +3,7 @@ package com.equiphub.api.controller;
 import com.equiphub.api.dto.auth.AuthResponse;
 import com.equiphub.api.dto.auth.LoginRequest;
 import com.equiphub.api.dto.auth.RegisterRequest;
+import com.equiphub.api.dto.auth.ResendCodeRequest;
 import com.equiphub.api.dto.auth.VerifyEmailRequest;
 import com.equiphub.api.model.User;
 import com.equiphub.api.repository.UserRepository;
@@ -159,7 +160,16 @@ public class AuthController {
 
     @PostMapping("/resend-code")
     @Operation(summary = "Resend verification code", description = "Resend email verification code")
-    public ResponseEntity<?> resendVerificationCode(@RequestParam String email) {
+    public ResponseEntity<?> resendVerificationCode(
+            @RequestParam(name = "email", required = false) String emailParam,
+            @RequestBody(required = false) ResendCodeRequest body) {
+        String email = body != null && body.getEmail() != null ? body.getEmail() : emailParam;
+        if (email == null || email.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                "error", "Failed to resend code",
+                "message", "Email is required"
+            ));
+        }
         try {
             log.info("Resend verification code request for: {}", email);
 
@@ -241,6 +251,9 @@ public class AuthController {
             response.setFirstName(userDetails.getFirstName());
             response.setLastName(userDetails.getLastName());
             response.setRole(userDetails.getRole().name());
+            response.setDepartmentId(userDetails.getDepartmentId());
+            response.setIndexNumber(user.getIndexNumber());
+            response.setStatus(userDetails.getStatus().name());
             response.setExpiresIn(jwtUtils.getExpirationDateFromToken(jwt));
 
             return ResponseEntity.ok(response);
@@ -322,13 +335,14 @@ public class AuthController {
 
     @PostMapping("/refresh")
     @Operation(summary = "Refresh JWT token", 
-    description = "Generate new JWT token from valid token. Pass token in Authorization header.")
+    description = "Exchange a token for a new one. Accepts an expired token within the refresh window. " +
+                  "Pass token in Authorization header.")
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<?> refreshToken(@RequestHeader(value = "Authorization", required = false) String authHeader) {
         try {
             String token = jwtUtils.extractTokenFromHeader(authHeader);
 
-            if (token == null || !jwtUtils.validateToken(token)) {
+            if (token == null) {
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(Map.of(
                     "error", "Missing Authorization Header",
@@ -337,15 +351,14 @@ public class AuthController {
                 ));
             }
 
-            String email = jwtUtils.getEmailFromToken(token);
-            String role = jwtUtils.getRoleFromToken(token);
+            // Reload the user so a suspension or role change takes effect on refresh
+            UUID userId = UUID.fromString(jwtUtils.getRefreshableClaims(token).get("userId", String.class));
+            User user = userRepository.findById(userId)
+                .filter(found -> found.getStatus() == User.Status.ACTIVE)
+                .orElseThrow(() -> new DisabledException("Account is not active"));
 
-            // Generate new token
             String newToken = jwtUtils.generateTokenFromUserDetails(
-                jwtUtils.getUserIdFromToken(token),
-                email,
-                role
-            );
+                user.getUserId(), user.getEmail(), user.getRole().name());
 
             Map<String, Object> response = new HashMap<>();
             response.put("token", newToken);
