@@ -1,5 +1,7 @@
 package com.equiphub.api.service;
 
+import com.equiphub.api.exception.BadRequestException;
+import com.equiphub.api.exception.ResourceNotFoundException;
 import com.equiphub.api.dto.config.DepartmentConfigurationRequest;
 import com.equiphub.api.dto.config.DepartmentConfigurationResponse;
 import com.equiphub.api.model.Department;
@@ -43,7 +45,7 @@ public class DepartmentConfigurationService {
         Department dept = findDepartment(departmentId);
 
         if (configRepository.existsByDepartmentDepartmentId(departmentId)) {
-            throw new RuntimeException(
+            throw new BadRequestException(
                 "Configuration already exists for department '" + dept.getName() +
                 "'. Use PUT to update it."
             );
@@ -72,6 +74,7 @@ public class DepartmentConfigurationService {
     // ─────────────────────────────────────────────────────────────
     //  GET by department ID (returns defaults if not initialized)
     // ─────────────────────────────────────────────────────────────
+    @Transactional(readOnly = true)
     public DepartmentConfigurationResponse getByDepartmentId(UUID departmentId) {
         Department dept = findDepartment(departmentId);
 
@@ -83,6 +86,7 @@ public class DepartmentConfigurationService {
     // ─────────────────────────────────────────────────────────────
     //  GET ALL — for system admin overview
     // ─────────────────────────────────────────────────────────────
+    @Transactional(readOnly = true)
     public List<DepartmentConfigurationResponse> getAllConfigurations() {
         return configRepository.findAll()
                 .stream()
@@ -103,7 +107,7 @@ public class DepartmentConfigurationService {
 
         DepartmentConfiguration config = configRepository
                 .findByDepartmentDepartmentId(departmentId)
-                .orElseThrow(() -> new RuntimeException(
+                .orElseThrow(() -> new BadRequestException(
                     "No configuration found for department '" + dept.getName() +
                     "'. Initialize it first with POST."
                 ));
@@ -144,7 +148,7 @@ public class DepartmentConfigurationService {
 
         DepartmentConfiguration config = configRepository
                 .findByDepartmentDepartmentId(departmentId)
-                .orElseThrow(() -> new RuntimeException(
+                .orElseThrow(() -> new BadRequestException(
                     "No configuration found for department '" + dept.getName() + "'."
                 ));
 
@@ -170,7 +174,7 @@ public class DepartmentConfigurationService {
     // ─────────────────────────────────────────────────────────────
     private Department findDepartment(UUID departmentId) {
         return departmentRepository.findById(departmentId)
-                .orElseThrow(() -> new RuntimeException("Department not found: " + departmentId));
+                .orElseThrow(() -> new ResourceNotFoundException("Department not found: " + departmentId));
     }
 
     private DepartmentConfigurationResponse mapToResponse(DepartmentConfiguration config, boolean isDefault) {
