@@ -3,6 +3,8 @@ package com.equiphub.api.dto;
 import jakarta.validation.constraints.*;
 import lombok.*;
 
+import java.util.UUID;
+
 @Getter
 @Setter
 @NoArgsConstructor
@@ -24,4 +26,6 @@ public class CourseUpdateRequestDTO {
     private Double credits;
 
     private Boolean labRequired;
+
+    private UUID lecturerId;
 }

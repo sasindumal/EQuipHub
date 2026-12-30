@@ -6,6 +6,7 @@ import com.equiphub.api.dto.approval.ApprovalResponseDTO;
 import com.equiphub.api.dto.approval.ApprovalStatsDTO;
 import com.equiphub.api.dto.approval.AutoApprovalResultDTO;
 import com.equiphub.api.model.RequestApproval;
+import com.equiphub.api.security.AccessGuard;
 import com.equiphub.api.security.CustomUserDetails;
 import com.equiphub.api.service.ApprovalService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -30,6 +31,7 @@ import java.util.UUID;
 public class ApprovalController {
 
     private final ApprovalService approvalService;
+    private final AccessGuard accessGuard;
 
     // ═══════════════════════════════════════════════════════════
     //  1. AUTO-APPROVAL — attempt auto-approval for a request
@@ -51,6 +53,7 @@ public class ApprovalController {
         log.info("[AUTO_APPROVE] Attempting auto-approval for request {} by {}",
                 requestId, currentUser.getUsername());
 
+        accessGuard.requireRequest(currentUser, requestId);
         AutoApprovalResultDTO result = approvalService.attemptAutoApproval(requestId);
         return ResponseEntity.ok(result);
     }
@@ -138,6 +141,7 @@ public class ApprovalController {
         log.info("[QUEUE] Fetching dept queue for department {} by {}",
                 departmentId, currentUser.getUsername());
 
+        accessGuard.requireDepartment(currentUser, departmentId);
         List<ApprovalQueueItemDTO> queue =
                 approvalService.getDepartmentApprovalQueue(departmentId);
         return ResponseEntity.ok(queue);
@@ -146,7 +150,7 @@ public class ApprovalController {
     // ═══════════════════════════════════════════════════════════
     //  5. APPROVAL HISTORY — full audit trail for a request
     //     GET /api/v1/approvals/requests/{requestId}/history
-    //     Access: All authenticated (scoped by ownership in service)
+    //     Access: All authenticated (own request, own department, or named approver)
     // ═══════════════════════════════════════════════════════════
     @GetMapping("/requests/{requestId}/history")
     @PreAuthorize("hasAnyRole('STUDENT','LECTURER','APPOINTEDLECTURER','INSTRUCTOR'," +
@@ -165,6 +169,7 @@ public class ApprovalController {
         log.info("[HISTORY] Fetching approval history for request {} by {}",
                 requestId, currentUser.getUsername());
 
+        accessGuard.requireRequest(currentUser, requestId);
         List<ApprovalResponseDTO> history = approvalService.getApprovalHistory(requestId);
         return ResponseEntity.ok(history);
     }
@@ -189,6 +194,7 @@ public class ApprovalController {
         log.info("[STATS] Fetching approval stats for department {} by {}",
                 departmentId, currentUser.getUsername());
 
+        accessGuard.requireDepartment(currentUser, departmentId);
         ApprovalStatsDTO stats = approvalService.getDepartmentApprovalStats(departmentId);
         return ResponseEntity.ok(stats);
     }
@@ -214,6 +220,7 @@ public class ApprovalController {
         log.info("[NEXT_STAGE] Querying next stage for request {} by {}",
                 requestId, currentUser.getUsername());
 
+        accessGuard.requireRequest(currentUser, requestId);
         com.equiphub.api.model.Request request =
                 approvalService.findRequestPublic(requestId);
         RequestApproval.ApprovalStage nextStage =

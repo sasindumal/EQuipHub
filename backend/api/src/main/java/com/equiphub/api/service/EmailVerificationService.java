@@ -102,7 +102,7 @@ public class EmailVerificationService {
     }
 
     /**
-     * Resend verification code
+     * Sends a new code, unless one was sent in the last two minutes
      */
     @Transactional
     public void resendVerificationCode(User user) {
@@ -114,7 +114,8 @@ public class EmailVerificationService {
             
             // Check if last code was sent recently (prevent spam)
             if (existing.getCreatedAt().isAfter(LocalDateTime.now().minusMinutes(2))) {
-                throw new RuntimeException("Please wait 2 minutes before requesting a new code");
+                log.info("Not sending another code to {} yet", user.getEmail());
+                return;
             }
         }
 

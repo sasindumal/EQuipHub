@@ -1,5 +1,7 @@
 package com.equiphub.api.security.jwt;
 
+import org.springframework.security.authentication.CredentialsExpiredException;
+import com.equiphub.api.security.CustomUserDetails;
 import com.equiphub.api.config.JwtConfig;
 import com.equiphub.api.security.CustomUserDetailsService;
 import io.jsonwebtoken.ExpiredJwtException;
@@ -10,9 +12,9 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.lang.NonNull;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -47,7 +49,17 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 String email = jwtUtils.getEmailFromToken(jwt);
 
                 // Load user details by email
-                UserDetails userDetails = customUserDetailsService.loadUserByUsername(email);
+                CustomUserDetails userDetails =
+                        (CustomUserDetails) customUserDetailsService.loadUserByUsername(email);
+
+                // A token outlives a suspension or deletion, so check on every request
+                if (!userDetails.isEnabled() || !userDetails.isAccountNonLocked()) {
+                    throw new DisabledException("Account is not active: " + email);
+                }
+
+                if (!jwtUtils.matchesCurrentPassword(jwtUtils.getClaimsFromToken(jwt), userDetails)) {
+                    throw new CredentialsExpiredException("Password changed since login: " + email);
+                }
 
                 // Create authentication object
                 UsernamePasswordAuthenticationToken authentication =

@@ -1,5 +1,8 @@
 package com.equiphub.api.service;
 
+import com.equiphub.api.model.AuditLog.AuditAction;
+import com.equiphub.api.exception.BadRequestException;
+import com.equiphub.api.exception.ResourceNotFoundException;
 import com.equiphub.api.dto.user.CreateStaffRequest;
 import com.equiphub.api.dto.user.UpdateUserRequest;
 import com.equiphub.api.dto.user.UserResponse;
@@ -29,6 +32,7 @@ public class UserManagementService {
     private final UserRepository userRepository;
     private final DepartmentRepository departmentRepository;
     private final PasswordEncoder passwordEncoder;
+    private final AuditService auditService;
 
     // ─────────────────────────────────────────────────────────────
     //  CREATE STAFF
@@ -41,18 +45,18 @@ public class UserManagementService {
 
         User.Role role = req.getRole();
         if (role == User.Role.STUDENT) {
-            throw new RuntimeException("Students must self-register through /auth/register");
+            throw new BadRequestException("Students must self-register through /auth/register");
         }
 
         Department department = null;
         if (req.getDepartmentId() != null && !req.getDepartmentId().isBlank()) {
             UUID deptId = UUID.fromString(req.getDepartmentId());
             department = departmentRepository.findById(deptId)
-                    .orElseThrow(() -> new RuntimeException("Department not found: " + deptId));
+                    .orElseThrow(() -> new ResourceNotFoundException("Department not found: " + deptId));
         }
 
         if (role != User.Role.SYSTEMADMIN && department == null) {
-            throw new RuntimeException("Non-SYSTEMADMIN roles require a department assignment");
+            throw new BadRequestException("Non-SYSTEMADMIN roles require a department assignment");
         }
 
         User user = User.builder()
@@ -69,6 +73,7 @@ public class UserManagementService {
                 .build();
 
         User saved = userRepository.save(user);
+        auditService.record(AuditAction.CREATE, "User", saved.getUserId(), Map.of("role", saved.getRole()));
         log.info("Staff created: {} [{}] by {}", saved.getEmail(), saved.getRole(), createdBy);
         return mapToResponse(saved);
     }
@@ -149,7 +154,7 @@ public class UserManagementService {
     @Transactional(readOnly = true)
     public UserResponse getUserById(UUID userId) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new RuntimeException("User not found: " + userId));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + userId));
         return mapToResponse(user);
     }
 
@@ -159,7 +164,7 @@ public class UserManagementService {
     @Transactional
     public UserResponse updateUser(UUID userId, UpdateUserRequest req, UUID updatedBy) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new RuntimeException("User not found: " + userId));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + userId));
 
         if (req.getFirstName() != null)  user.setFirstName(req.getFirstName());
         if (req.getLastName() != null)   user.setLastName(req.getLastName());
@@ -181,11 +186,14 @@ public class UserManagementService {
         if (req.getDepartmentId() != null) {
             UUID deptId = UUID.fromString(req.getDepartmentId());
             Department dept = departmentRepository.findById(deptId)
-                    .orElseThrow(() -> new RuntimeException("Department not found: " + deptId));
+                    .orElseThrow(() -> new ResourceNotFoundException("Department not found: " + deptId));
             user.setDepartment(dept);
         }
 
         User updated = userRepository.save(user);
+        auditService.record(AuditAction.UPDATE, "User", userId, Map.of("role", updated.getRole(),
+                "status", updated.getStatus(), "department", updated.getDepartment() != null
+                        ? updated.getDepartment().getDepartmentId() : "none"));
         log.info("User {} updated by {}", userId, updatedBy);
         return mapToResponse(updated);
     }
@@ -196,13 +204,14 @@ public class UserManagementService {
     @Transactional
     public UserResponse suspendUser(UUID userId, UUID suspendedBy) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new RuntimeException("User not found: " + userId));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + userId));
 
         if (user.getStatus() == User.Status.SUSPENDED) {
-            throw new RuntimeException("User is already suspended");
+            throw new BadRequestException("User is already suspended");
         }
 
         user.setStatus(User.Status.SUSPENDED);
+        auditService.record(AuditAction.UPDATE, "User", userId, Map.of("status", user.getStatus()));
         log.info("User {} suspended by {}", userId, suspendedBy);
         return mapToResponse(userRepository.save(user));
     }
@@ -210,13 +219,14 @@ public class UserManagementService {
     @Transactional
     public UserResponse activateUser(UUID userId, UUID activatedBy) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new RuntimeException("User not found: " + userId));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + userId));
 
         if (user.getStatus() == User.Status.ACTIVE) {
-            throw new RuntimeException("User is already active");
+            throw new BadRequestException("User is already active");
         }
 
         user.setStatus(User.Status.ACTIVE);
+        auditService.record(AuditAction.UPDATE, "User", userId, Map.of("status", user.getStatus()));
         log.info("User {} activated by {}", userId, activatedBy);
         return mapToResponse(userRepository.save(user));
     }
@@ -227,10 +237,11 @@ public class UserManagementService {
     @Transactional
     public void resetPassword(UUID userId, String newPassword, UUID resetBy) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new RuntimeException("User not found: " + userId));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + userId));
 
         user.setPasswordHash(passwordEncoder.encode(newPassword));
         userRepository.save(user);
+        auditService.record(AuditAction.UPDATE, "User", userId, Map.of("password", "reset by an admin"));
         log.info("Password reset for user {} by admin {}", userId, resetBy);
     }
 
@@ -240,15 +251,16 @@ public class UserManagementService {
     @Transactional
     public void deleteUser(UUID userId, UUID deletedBy) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new RuntimeException("User not found: " + userId));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + userId));
 
         if (user.getDeletedAt() != null) {
-            throw new RuntimeException("User is already deleted");
+            throw new BadRequestException("User is already deleted");
         }
 
         user.setDeletedAt(LocalDateTime.now());
         user.setStatus(User.Status.INACTIVE);
         userRepository.save(user);
+        auditService.record(AuditAction.DELETE, "User", userId, Map.of("status", user.getStatus()));
         log.warn("User {} soft-deleted by {}", userId, deletedBy);
     }
 

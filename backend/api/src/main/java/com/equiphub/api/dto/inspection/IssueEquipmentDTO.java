@@ -1,5 +1,6 @@
 package com.equiphub.api.dto.inspection;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import lombok.*;
 
@@ -16,6 +17,7 @@ public class IssueEquipmentDTO {
     private String requestId;
 
     @NotEmpty(message = "At least one item to issue is required")
+    @Valid
     private List<ItemIssue> items;
 
     private String issuanceNotes;

@@ -1,0 +1,102 @@
+# Tests, builds and pushes the images, then deploys them.
+# Called by deploy-dev.yml and deploy-prod.yml.
+name: Release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Moving image tag, such as dev or latest
+        type: string
+        required: true
+      sha-prefix:
+        description: Put before the commit hash in the fixed image tag
+        type: string
+        default: ''
+      api-url:
+        description: API address the web app is built with
+        type: string
+        required: true
+      deploy:
+        description: Deploy after pushing the images
+        type: boolean
+        required: true
+    secrets:
+      SSH_HOST: { required: false }
+      SSH_USER: { required: false }
+      SSH_KEY: { required: false }
+      SSH_PORT: { required: false }
+      APP_DIR: { required: false }
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  docker-push:
+    name: Build & Push Docker Images
+    runs-on: ubuntu-latest
+    needs: ci
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set lowercase owner
+        id: owner
+        run: echo "name=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & Push Backend
+        uses: docker/build-push-action@v5
+        with:
+          context: ./backend/api
+          push: true
+          tags: |
+            ghcr.io/${{ steps.owner.outputs.name }}/equiphub-backend:${{ inputs.tag }}
+            ghcr.io/${{ steps.owner.outputs.name }}/equiphub-backend:${{ inputs.sha-prefix }}${{ github.sha }}
+
+      - name: Build & Push Frontend
+        uses: docker/build-push-action@v5
+        with:
+          context: ./frontend
+          push: true
+          build-args: NEXT_PUBLIC_API_URL=${{ inputs.api-url }}
+          tags: |
+            ghcr.io/${{ steps.owner.outputs.name }}/equiphub-frontend:${{ inputs.tag }}
+            ghcr.io/${{ steps.owner.outputs.name }}/equiphub-frontend:${{ inputs.sha-prefix }}${{ github.sha }}
+
+  deploy:
+    name: Deploy
+    if: inputs.deploy
+    runs-on: ubuntu-latest
+    needs: docker-push
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          port: ${{ secrets.SSH_PORT }}
+          script: |
+            set -e
+            cd ${{ secrets.APP_DIR }}
+            docker compose pull
+            docker compose up -d --remove-orphans
+            docker image prune -f
+            echo "Waiting for the API to become healthy..."
+            for attempt in $(seq 1 36); do
+              if curl -fsS http://localhost:8080/api/v1/actuator/health; then exit 0; fi
+              sleep 5
+            done
+            echo "The API did not become healthy within 3 minutes"
+            docker compose ps
+            exit 1

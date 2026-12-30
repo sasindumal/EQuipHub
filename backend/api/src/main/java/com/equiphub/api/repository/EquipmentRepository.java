@@ -1,5 +1,7 @@
 package com.equiphub.api.repository;
 
+import org.springframework.data.jpa.repository.Lock;
+import jakarta.persistence.LockModeType;
 import com.equiphub.api.model.Equipment;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -13,6 +15,16 @@ import java.util.UUID;
 
 @Repository
 public interface EquipmentRepository extends JpaRepository<Equipment, UUID> {
+
+    /**
+     * Locks the equipment on a request until the transaction ends, so that two
+     * requests cannot both be promised the last unit. The fixed order avoids deadlocks.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT e FROM Equipment e WHERE e.equipmentId IN " +
+           "(SELECT ri.equipment.equipmentId FROM RequestItem ri WHERE ri.request.requestId = :requestId) " +
+           "ORDER BY e.equipmentId")
+    List<Equipment> lockByRequestId(@Param("requestId") String requestId);
 
     // ── Department queries ───────────────────────────────────────────
     // NOTE: These derived finders use lazy loading. They are safe because all

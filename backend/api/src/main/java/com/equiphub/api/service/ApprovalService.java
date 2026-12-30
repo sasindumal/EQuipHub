@@ -1,5 +1,7 @@
 package com.equiphub.api.service;
 
+import java.time.Duration;
+import com.equiphub.api.model.AuditLog.AuditAction;
 import com.equiphub.api.dto.approval.ApprovalDecisionDTO;
 import com.equiphub.api.dto.approval.ApprovalQueueItemDTO;
 import com.equiphub.api.dto.approval.ApprovalResponseDTO;
@@ -7,12 +9,12 @@ import com.equiphub.api.dto.approval.ApprovalStatsDTO;
 import com.equiphub.api.dto.approval.AutoApprovalResultDTO;
 import com.equiphub.api.exception.BadRequestException;
 import com.equiphub.api.exception.ResourceNotFoundException;
-import com.equiphub.api.exception.UnauthorizedException;
 import com.equiphub.api.model.*;
 import com.equiphub.api.model.RequestApproval.ApprovalDecision;
 import com.equiphub.api.repository.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,13 +32,28 @@ public class ApprovalService {
     private final RequestApprovalRepository approvalRepository;
     private final RequestItemRepository requestItemRepository;
     private final UserRepository userRepository;
-    private final EquipmentRepository equipmentRepository;
-    private final CourseRepository courseRepository;
+    private final DepartmentConfigurationRepository configurationRepository;
+    private final NotificationService notificationService;
+    private final AuditService auditService;
 
-    // Statuses in which auto-approval is meaningful
-    private static final Set<Request.RequestStatus> AUTO_APPROVAL_ALLOWED_STATUSES = Set.of(
+    private static final UUID SYSTEM_ACTOR = UUID.fromString("00000000-0000-0000-0000-000000000000");
+    /** How long a supervisor has before the HOD may decide a RESEARCH request too (spec rule RR3). */
+    private static final Duration SUPERVISOR_DEADLINE = Duration.ofHours(48);
+
+    // Statuses in which a request is waiting for an approver
+    private static final Set<Request.RequestStatus> PENDING_STATUSES = Set.of(
             Request.RequestStatus.PENDINGRECOMMENDATION,
             Request.RequestStatus.PENDINGAPPROVAL
+    );
+
+    // Statuses of requests whose items were granted, and so use up the semester allowance
+    private static final Set<Request.RequestStatus> GRANTED_STATUSES = Set.of(
+            Request.RequestStatus.APPROVED,
+            Request.RequestStatus.INUSE,
+            Request.RequestStatus.OVERDUE,
+            Request.RequestStatus.RETURNED,
+            Request.RequestStatus.PENALTYASSESSED,
+            Request.RequestStatus.COMPLETED
     );
 
     // ═══════════════════════════════════════════════════════════
@@ -50,7 +67,7 @@ public class ApprovalService {
         // state.  Without this check, a race condition between submitRequest() and
         // attemptAutoApproval() (or a direct API call) could promote a DRAFT or
         // already-APPROVED request to APPROVED, bypassing the entire workflow.
-        if (!AUTO_APPROVAL_ALLOWED_STATUSES.contains(request.getStatus())) {
+        if (!PENDING_STATUSES.contains(request.getStatus())) {
             log.warn("[AUTO_APPROVE] Rejected for {} — status is {} (must be PENDINGRECOMMENDATION or PENDINGAPPROVAL)",
                     requestId, request.getStatus());
             return AutoApprovalResultDTO.builder()
@@ -69,6 +86,19 @@ public class ApprovalService {
                     .autoApproved(false)
                     .requestId(requestId)
                     .failureReason("Auto-approval only applies to COURSEWORK requests")
+                    .conditionChecks(Collections.emptyList())
+                    .build();
+        }
+
+        boolean disabled = configurationRepository
+                .findByDepartmentDepartmentId(request.getDepartment().getDepartmentId())
+                .map(config -> Boolean.FALSE.equals(config.getAutoApprovalEnabled()))
+                .orElse(false);
+        if (disabled) {
+            return AutoApprovalResultDTO.builder()
+                    .autoApproved(false)
+                    .requestId(requestId)
+                    .failureReason("Auto-approval is turned off for this department")
                     .conditionChecks(Collections.emptyList())
                     .build();
         }
@@ -112,9 +142,9 @@ public class ApprovalService {
                     .withMonth(1).withDayOfMonth(1)
                     .withHour(0).withMinute(0).withSecond(0).withNano(0);
             long semesterItemCount = requestRepository
-                    .findByStudentUserIdAndStatus(
+                    .findByStudentUserIdAndStatusIn(
                             request.getStudent().getUserId(),
-                            Request.RequestStatus.APPROVED)
+                            GRANTED_STATUSES)
                     .stream()
                     .filter(r -> r.getSubmittedAt() != null
                             && r.getSubmittedAt().isAfter(semesterStart))
@@ -142,9 +172,13 @@ public class ApprovalService {
         if (!notInMaintenance) allPassed = false;
 
         // Condition 6: Lecturer assigned to course
+        boolean lecturerAssigned =
+                assignedApprover(request, RequestApproval.ApprovalStage.LECTURERAPPROVAL).isPresent();
         checks.add(new AutoApprovalResultDTO.ConditionCheck(
-                "Lecturer assigned to course", true,
-                "Lecturer-course assignment verified"));
+                "Lecturer assigned to course", lecturerAssigned,
+                lecturerAssigned ? "Lecturer-course assignment verified"
+                                 : "No active lecturer assigned to this course"));
+        if (!lecturerAssigned) allPassed = false;
 
         // ── Execute auto-approval ────────────────────────────────
         if (allPassed) {
@@ -160,7 +194,7 @@ public class ApprovalService {
             RequestApproval autoApproval = RequestApproval.builder()
                     .request(request)
                     .approvalStage(RequestApproval.ApprovalStage.LECTURERAPPROVAL)
-                    .actorId(UUID.fromString("00000000-0000-0000-0000-000000000000"))
+                    .actorId(SYSTEM_ACTOR)
                     .actorRole("SYSTEM")
                     .action(RequestApproval.ApprovalAction.APPROVE)
                     .decision(ApprovalDecision.APPROVED)
@@ -169,6 +203,8 @@ public class ApprovalService {
                     .build();
             approvalRepository.save(autoApproval);
             requestRepository.save(request);
+            auditService.record(AuditAction.APPROVE, "Request", requestId, Map.of("automatic", true));
+            notificationService.notifyAutoApproved(request);
 
             log.info("[AUTO_APPROVE] Request {} auto-approved", requestId);
         }
@@ -188,14 +224,18 @@ public class ApprovalService {
                                                 RequestApproval.ApprovalStage stage,
                                                 ApprovalDecisionDTO dto,
                                                 UUID actorId) {
-        Request request = findRequestOrThrow(requestId);
+        Request request = requestRepository.lockById(requestId)
+                .orElseThrow(() -> new ResourceNotFoundException("Request", "id", requestId));
         User actor = findUserOrThrow(actorId);
 
         validateRequestPendingState(request);
-        validateActorAuthority(actor, request, stage);
+        validateCurrentStage(request, stage);
+        if (!canAct(actor, request, stage)) {
+            throw new AccessDeniedException(
+                    actor.getEmail() + " may not act on " + requestId + " at stage " + stage);
+        }
 
-        if (approvalRepository.existsByRequestRequestIdAndActorIdAndDecisionNot(
-                requestId, actorId, ApprovalDecision.PENDING)) {
+        if (currentDecisions(request).stream().anyMatch(earlier -> earlier.getActorId().equals(actorId))) {
             throw new BadRequestException("You have already acted on this request");
         }
 
@@ -215,11 +255,19 @@ public class ApprovalService {
         approvalRepository.save(approval);
 
         if (dto.getItemModifications() != null && !dto.getItemModifications().isEmpty()
-                && decision == ApprovalDecision.APPROVED) {
+                && (decision == ApprovalDecision.APPROVED || decision == ApprovalDecision.MODIFIED)) {
             processItemModifications(requestId, dto.getItemModifications());
         }
 
+        if (decision == ApprovalDecision.MODIFIED) requireAnItemLeft(requestId);
+
         advanceWorkflowState(request, stage, decision);
+        auditService.record(auditActionFor(decision), "Request", requestId,
+                Map.of("stage", stage, "decision", decision, "status", request.getStatus()));
+        notificationService.notifyApprovalDecision(request, approval);
+        if (PENDING_STATUSES.contains(request.getStatus())) {
+            notifyApprovers(request);
+        }
 
         log.info("[APPROVAL] {} → {} at stage {} by {}",
                 requestId, decision, stage, actor.getEmail());
@@ -232,11 +280,21 @@ public class ApprovalService {
     // ═══════════════════════════════════════════════════════════
     @Transactional(readOnly = true)
     public List<ApprovalQueueItemDTO> getMyApprovalQueue(UUID actorId) {
-        List<RequestApproval> pending = approvalRepository.findByActorIdAndDecision(
-                actorId, ApprovalDecision.PENDING);
-        return pending.stream()
-                .map(ra -> mapToQueueItem(ra.getRequest(), ra))
-                .collect(Collectors.toList());
+        User actor = findUserOrThrow(actorId);
+        List<Request> candidates = actor.getRole() == User.Role.SYSTEMADMIN
+                ? requestRepository.findByStatusInOrderByEmergencyDescPriorityLevelAscSubmittedAtAsc(
+                        PENDING_STATUSES)
+                : requestRepository.findApprovalCandidates(
+                        actorId,
+                        actor.getDepartment() != null ? actor.getDepartment().getDepartmentId() : null,
+                        PENDING_STATUSES);
+
+        List<ApprovalQueueItemDTO> queue = new ArrayList<>();
+        for (Request request : candidates) {
+            RequestApproval.ApprovalStage stage = determineNextStage(request);
+            if (canAct(actor, request, stage)) queue.add(mapToQueueItem(request, stage));
+        }
+        return queue;
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -244,10 +302,8 @@ public class ApprovalService {
     // ═══════════════════════════════════════════════════════════
     @Transactional(readOnly = true)
     public List<ApprovalQueueItemDTO> getDepartmentApprovalQueue(UUID departmentId) {
-        List<RequestApproval> pending = approvalRepository.findPendingByDepartment(
-                departmentId, ApprovalDecision.PENDING);
-        return pending.stream()
-                .map(ra -> mapToQueueItem(ra.getRequest(), ra))
+        return findPendingByDepartment(departmentId).stream()
+                .map(request -> mapToQueueItem(request, determineNextStage(request)))
                 .collect(Collectors.toList());
     }
 
@@ -272,16 +328,15 @@ public class ApprovalService {
     @Transactional(readOnly = true)
     public ApprovalStatsDTO getDepartmentApprovalStats(UUID departmentId) {
         List<Object[]> byDecision = approvalRepository.countByDecisionForDepartment(departmentId);
-        List<Object[]> byStage = approvalRepository.countPendingByStageForDepartment(
-                departmentId, ApprovalDecision.PENDING);
+        List<Request> pendingRequests = findPendingByDepartment(departmentId);
 
         Map<String, Long> decisionMap = new HashMap<>();
         byDecision.forEach(row -> decisionMap.put(row[0].toString(), (Long) row[1]));
 
-        Map<String, Long> stageMap = new HashMap<>();
-        byStage.forEach(row -> stageMap.put(row[0].toString(), (Long) row[1]));
+        Map<String, Long> stageMap = pendingRequests.stream()
+                .collect(Collectors.groupingBy(r -> determineNextStage(r).name(), Collectors.counting()));
 
-        long totalPending  = decisionMap.getOrDefault("PENDING", 0L);
+        long totalPending  = pendingRequests.size();
         long totalApproved = decisionMap.getOrDefault("APPROVED", 0L);
         long totalRejected = decisionMap.getOrDefault("REJECTED", 0L);
 
@@ -323,10 +378,7 @@ public class ApprovalService {
             case EXTRACURRICULAR:
                 return RequestApproval.ApprovalStage.HODEMERGENCYAPPROVAL;
             case PERSONAL:
-                List<RequestApproval> existing =
-                        approvalRepository.findByRequestRequestIdOrderByDecidedAtAsc(
-                                request.getRequestId());
-                Set<RequestApproval.ApprovalStage> completedStages = existing.stream()
+                Set<RequestApproval.ApprovalStage> completedStages = currentDecisions(request).stream()
                         .filter(a -> a.getDecision() != ApprovalDecision.PENDING)
                         .map(RequestApproval::getApprovalStage)
                         .collect(Collectors.toSet());
@@ -347,21 +399,103 @@ public class ApprovalService {
     }
 
     // ═══════════════════════════════════════════════════════════
-    //  8. CREATE PENDING APPROVAL RECORD
+    //  8. WHO MAY ACT AT A STAGE
     // ═══════════════════════════════════════════════════════════
-    public RequestApproval createPendingApproval(Request request,
-                                                  RequestApproval.ApprovalStage stage,
-                                                  UUID assignedActorId) {
-        RequestApproval pending = RequestApproval.builder()
+
+    /** Emails everyone who can act on the request's current stage. */
+    public void notifyApprovers(Request request) {
+        RequestApproval.ApprovalStage stage = determineNextStage(request);
+        List<User> approvers = assignedApprover(request, stage)
+                .map(List::of)
+                .orElseGet(() -> rolesFor(stage).stream()
+                        .flatMap(role -> userRepository.findActiveByDepartmentAndRole(
+                                request.getDepartment().getDepartmentId(), role).stream())
+                        .collect(Collectors.toList()));
+        notificationService.notifyRequestSubmitted(request, approvers);
+    }
+
+    /**
+     * The person named for a stage acts alone. With nobody suitable named,
+     * anyone in the request's department holding the right role may act.
+     */
+    private boolean canAct(User actor, Request request, RequestApproval.ApprovalStage stage) {
+        if (actor.getRole() == User.Role.SYSTEMADMIN) return true;
+        boolean sameDepartment = actor.getDepartment() != null
+                && actor.getDepartment().getDepartmentId().equals(request.getDepartment().getDepartmentId());
+        if (actor.getRole() == User.Role.HEADOFDEPARTMENT && isUnansweredResearch(request, stage)) {
+            return sameDepartment;
+        }
+        if (!rolesFor(stage).contains(actor.getRole())) return false;
+        return assignedApprover(request, stage)
+                .map(assigned -> assigned.getUserId().equals(actor.getUserId()))
+                .orElse(sameDepartment);
+    }
+
+    private boolean isUnansweredResearch(Request request, RequestApproval.ApprovalStage stage) {
+        return stage == RequestApproval.ApprovalStage.SUPERVISORRECOMMENDATION
+                && request.getSubmittedAt() != null
+                && request.getSubmittedAt().isBefore(LocalDateTime.now().minus(SUPERVISOR_DEADLINE));
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //  8b. ESCALATE UNANSWERED RESEARCH (called by WorkflowScheduler)
+    // ═══════════════════════════════════════════════════════════
+    @Transactional(readOnly = true)
+    public List<String> findUnansweredResearch() {
+        return requestRepository.findIdsOfUnansweredResearch(LocalDateTime.now().minus(SUPERVISOR_DEADLINE));
+    }
+
+    /** Tells the HOD they may decide now. The ESCALATED entry shows it in the history and stops a second email. */
+    public void escalateToHead(String requestId) {
+        Request request = requestRepository.lockById(requestId)
+                .orElseThrow(() -> new ResourceNotFoundException("Request", "id", requestId));
+        // It may have been decided, or escalated by another server, since the list was read
+        if (!PENDING_STATUSES.contains(request.getStatus())
+                || currentDecisions(request).stream().anyMatch(a -> a.getDecision() == ApprovalDecision.ESCALATED)) {
+            return;
+        }
+
+        approvalRepository.save(RequestApproval.builder()
                 .request(request)
-                .approvalStage(stage)
-                .actorId(assignedActorId)
-                .actorRole(resolveActorRole(stage))
+                .approvalStage(RequestApproval.ApprovalStage.SUPERVISORRECOMMENDATION)
+                .actorId(SYSTEM_ACTOR)
+                .actorRole("SYSTEM")
                 .action(RequestApproval.ApprovalAction.RECOMMEND)
-                .decision(ApprovalDecision.PENDING)
+                .decision(ApprovalDecision.ESCALATED)
+                .reason("The supervisor has not answered within " + SUPERVISOR_DEADLINE.toHours() + " hours")
                 .decidedAt(LocalDateTime.now())
-                .build();
-        return approvalRepository.save(pending);
+                .build());
+        auditService.record(AuditAction.UPDATE, "Request", requestId, Map.of("escalatedTo", "HEADOFDEPARTMENT"));
+        notificationService.notifyEscalated(request, userRepository.findActiveByDepartmentAndRole(
+                request.getDepartment().getDepartmentId(), User.Role.HEADOFDEPARTMENT));
+        log.info("[ESCALATION] {} may now be decided by the HOD", requestId);
+    }
+
+    /** Empty when nobody is named, or the named person is inactive or lacks the role for the stage. */
+    private Optional<User> assignedApprover(Request request, RequestApproval.ApprovalStage stage) {
+        User named = switch (stage) {
+            case LECTURERAPPROVAL -> request.getRequestType() == Request.RequestType.COURSEWORK
+                    ? (request.getCourse() != null ? request.getCourse().getLecturer() : null)
+                    : request.getSupervisor();
+            case SUPERVISORRECOMMENDATION -> request.getSupervisor();
+            case INSTRUCTORRECOMMENDATION -> request.getInstructor();
+            default -> null;
+        };
+        return Optional.ofNullable(named)
+                .filter(user -> user.getStatus() == User.Status.ACTIVE)
+                .filter(user -> rolesFor(stage).contains(user.getRole()));
+    }
+
+    private static Set<User.Role> rolesFor(RequestApproval.ApprovalStage stage) {
+        return switch (stage) {
+            case LECTURERAPPROVAL, SUPERVISORRECOMMENDATION ->
+                    Set.of(User.Role.LECTURER, User.Role.APPOINTEDLECTURER);
+            case APPOINTEDLECTURERAPPROVAL -> Set.of(User.Role.APPOINTEDLECTURER);
+            case HODEMERGENCYAPPROVAL      -> Set.of(User.Role.HEADOFDEPARTMENT);
+            case INSTRUCTORRECOMMENDATION  -> Set.of(User.Role.INSTRUCTOR);
+            case TOAVAILABILITYCHECK       -> Set.of(User.Role.TECHNICALOFFICER);
+            case DEPARTMENTADMINREVIEW     -> Set.of(User.Role.DEPARTMENTADMIN);
+        };
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -374,6 +508,35 @@ public class ApprovalService {
     // ───────────────────────────────────────────────────────────
     //  PRIVATE HELPERS
     // ───────────────────────────────────────────────────────────
+
+    /** Decisions made since the request was last submitted. Submitting it again starts the approvals over. */
+    private List<RequestApproval> currentDecisions(Request request) {
+        return approvalRepository.findByRequestRequestIdOrderByDecidedAtAsc(request.getRequestId()).stream()
+                .filter(a -> request.getSubmittedAt() == null || !a.getDecidedAt().isBefore(request.getSubmittedAt()))
+                .toList();
+    }
+
+    private void requireAnItemLeft(String requestId) {
+        boolean noneLeft = requestItemRepository.findByRequestRequestIdOrderByRequestItemIdAsc(requestId).stream()
+                .allMatch(item -> Integer.valueOf(0).equals(item.getQuantityApproved()));
+        if (noneLeft) {
+            throw new BadRequestException("At least one item must remain; reject the request instead");
+        }
+    }
+
+    private static AuditAction auditActionFor(ApprovalDecision decision) {
+        return switch (decision) {
+            case APPROVED, RECOMMENDED -> AuditAction.APPROVE;
+            case REJECTED -> AuditAction.REJECT;
+            default -> AuditAction.UPDATE;
+        };
+    }
+
+    private List<Request> findPendingByDepartment(UUID departmentId) {
+        return requestRepository
+                .findByDepartmentDepartmentIdAndStatusInOrderByEmergencyDescPriorityLevelAscSubmittedAtAsc(
+                        departmentId, PENDING_STATUSES);
+    }
 
     private void advanceWorkflowState(Request request,
                                        RequestApproval.ApprovalStage completedStage,
@@ -406,12 +569,11 @@ public class ApprovalService {
             case PERSONAL:
                 RequestApproval.ApprovalStage nextStage = determineNextStage(request);
                 if (nextStage == RequestApproval.ApprovalStage.TOAVAILABILITYCHECK) {
-                    request.setStatus(Request.RequestStatus.APPROVED);
-                    request.setApprovedAt(LocalDateTime.now());
+                    finalizeApproval(request);
                 } else {
                     request.setStatus(Request.RequestStatus.PENDINGAPPROVAL);
+                    requestRepository.save(request);
                 }
-                requestRepository.save(request);
                 break;
             case LABSESSION:
                 if (completedStage == RequestApproval.ApprovalStage.TOAVAILABILITYCHECK)
@@ -452,48 +614,16 @@ public class ApprovalService {
     }
 
     private void validateRequestPendingState(Request request) {
-        Set<Request.RequestStatus> pendingStates = Set.of(
-                Request.RequestStatus.PENDINGRECOMMENDATION,
-                Request.RequestStatus.PENDINGAPPROVAL
-        );
-        if (!pendingStates.contains(request.getStatus()))
+        if (!PENDING_STATUSES.contains(request.getStatus()))
             throw new BadRequestException(
                     "Request is not in a pending state. Current: " + request.getStatus());
     }
 
-    private void validateActorAuthority(User actor, Request request,
-                                         RequestApproval.ApprovalStage stage) {
-        User.Role role = actor.getRole();
-        switch (stage) {
-            case LECTURERAPPROVAL:
-                if (role != User.Role.LECTURER && role != User.Role.APPOINTEDLECTURER
-                        && role != User.Role.SYSTEMADMIN)
-                    throw new UnauthorizedException("Only LECTURER can act on this stage");
-                break;
-            case SUPERVISORRECOMMENDATION:
-                if (role != User.Role.LECTURER && role != User.Role.APPOINTEDLECTURER
-                        && role != User.Role.SYSTEMADMIN)
-                    throw new UnauthorizedException("Only SUPERVISOR (Lecturer/Appointed) can act");
-                break;
-            case HODEMERGENCYAPPROVAL:
-                if (role != User.Role.HEADOFDEPARTMENT && role != User.Role.SYSTEMADMIN)
-                    throw new UnauthorizedException("Only HOD can act on this stage");
-                break;
-            case INSTRUCTORRECOMMENDATION:
-                if (role != User.Role.INSTRUCTOR && role != User.Role.SYSTEMADMIN)
-                    throw new UnauthorizedException("Only INSTRUCTOR can act on this stage");
-                break;
-            case TOAVAILABILITYCHECK:
-                if (role != User.Role.TECHNICALOFFICER && role != User.Role.SYSTEMADMIN)
-                    throw new UnauthorizedException("Only TO can act on this stage");
-                break;
-            case DEPARTMENTADMINREVIEW:
-                if (role != User.Role.DEPARTMENTADMIN && role != User.Role.SYSTEMADMIN)
-                    throw new UnauthorizedException("Only DEPT ADMIN can act on this stage");
-                break;
-            default:
-                throw new BadRequestException("Unknown approval stage: " + stage);
-        }
+    private void validateCurrentStage(Request request, RequestApproval.ApprovalStage stage) {
+        RequestApproval.ApprovalStage current = determineNextStage(request);
+        if (stage != current)
+            throw new BadRequestException(
+                    "Request is waiting at stage " + current + ", not " + stage);
     }
 
     private ApprovalDecision mapActionToDecision(RequestApproval.ApprovalAction action) {
@@ -502,29 +632,17 @@ public class ApprovalService {
             case RECOMMEND -> ApprovalDecision.RECOMMENDED;
             case REJECT    -> ApprovalDecision.REJECTED;
             case MODIFY    -> ApprovalDecision.MODIFIED;
-            case REVERSE   -> ApprovalDecision.PENDING;
+            case REVERSE   -> throw new BadRequestException("Reversing a decision is not supported");
         };
     }
 
-    private String resolveActorRole(RequestApproval.ApprovalStage stage) {
-        return switch (stage) {
-            case LECTURERAPPROVAL          -> "LECTURER";
-            case SUPERVISORRECOMMENDATION  -> "LECTURER";
-            case HODEMERGENCYAPPROVAL      -> "HEADOFDEPARTMENT";
-            case INSTRUCTORRECOMMENDATION  -> "INSTRUCTOR";
-            case TOAVAILABILITYCHECK       -> "TECHNICALOFFICER";
-            case DEPARTMENTADMINREVIEW     -> "DEPARTMENTADMIN";
-            case APPOINTEDLECTURERAPPROVAL -> "APPOINTEDLECTURER";
-        };
-    }
-
-    private ApprovalQueueItemDTO mapToQueueItem(Request request, RequestApproval pending) {
+    private ApprovalQueueItemDTO mapToQueueItem(Request request, RequestApproval.ApprovalStage stage) {
         List<RequestItem> items = requestItemRepository
                 .findByRequestRequestIdOrderByRequestItemIdAsc(request.getRequestId());
         List<RequestApproval> history = approvalRepository
                 .findByRequestRequestIdOrderByDecidedAtAsc(request.getRequestId());
 
-        LocalDateTime slaDeadline = request.getSubmittedAt() != null
+        LocalDateTime slaDeadline = request.getSubmittedAt() != null && request.getSlaHours() != null
                 ? request.getSubmittedAt().plusHours(request.getSlaHours())
                 : null;
 
@@ -548,7 +666,8 @@ public class ApprovalService {
                 .slaDeadline(slaDeadline)
                 .slaBreached(slaDeadline != null && LocalDateTime.now().isAfter(slaDeadline))
                 .currentStatus(request.getStatus())
-                .pendingStage(pending.getApprovalStage().name())
+                .pendingStage(stage.name())
+                .currentStage(stage.name())
                 .totalItems(items.size())
                 .totalQuantity(items.stream().mapToInt(RequestItem::getQuantityRequested).sum())
                 .equipmentNames(items.stream()

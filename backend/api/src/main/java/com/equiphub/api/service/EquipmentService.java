@@ -1,5 +1,9 @@
 package com.equiphub.api.service;
 
+import com.equiphub.api.model.AuditLog.AuditAction;
+import com.equiphub.api.repository.RequestItemRepository;
+import com.equiphub.api.exception.BadRequestException;
+import com.equiphub.api.exception.ResourceNotFoundException;
 import com.equiphub.api.dto.equipment.*;
 import com.equiphub.api.model.Department;
 import com.equiphub.api.model.Equipment;
@@ -26,6 +30,8 @@ public class EquipmentService {
     private final EquipmentRepository         equipmentRepository;
     private final DepartmentRepository        departmentRepository;
     private final EquipmentCategoryRepository categoryRepository;
+    private final RequestItemRepository       requestItemRepository;
+    private final AuditService auditService;
 
     private static final int CONDITION_EXCELLENT = 85;
     private static final int CONDITION_GOOD      = 65;
@@ -38,27 +44,27 @@ public class EquipmentService {
     @Transactional
     public EquipmentResponse createEquipment(CreateEquipmentRequest req, UUID createdBy) {
         if (equipmentRepository.existsById(req.getEquipmentId())) {
-            throw new RuntimeException("Equipment ID '" + req.getEquipmentId() + "' already exists");
+            throw new BadRequestException("Equipment ID '" + req.getEquipmentId() + "' already exists");
         }
         if (req.getSerialNumber() != null && !req.getSerialNumber().isBlank()
                 && equipmentRepository.existsBySerialNumber(req.getSerialNumber())) {
-            throw new RuntimeException("Serial number '" + req.getSerialNumber() + "' already registered");
+            throw new BadRequestException("Serial number '" + req.getSerialNumber() + "' already registered");
         }
 
         Department dept = departmentRepository.findById(UUID.fromString(req.getDepartmentId()))
-                .orElseThrow(() -> new RuntimeException("Department not found: " + req.getDepartmentId()));
+                .orElseThrow(() -> new ResourceNotFoundException("Department not found: " + req.getDepartmentId()));
 
         EquipmentCategory category = null;
         if (req.getCategoryId() != null) {
             category = categoryRepository.findById(req.getCategoryId())
-                    .orElseThrow(() -> new RuntimeException("Category not found with ID: " + req.getCategoryId()));
+                    .orElseThrow(() -> new ResourceNotFoundException("Category not found with ID: " + req.getCategoryId()));
         } else if (req.getCategoryName() != null && !req.getCategoryName().isBlank()) {
             category = categoryRepository.findByNameIgnoreCase(req.getCategoryName().trim())
-                    .orElseThrow(() -> new RuntimeException(
+                    .orElseThrow(() -> new ResourceNotFoundException(
                             "Category not found: '" + req.getCategoryName() + "'. " +
                             "Please use a valid category name or pass categoryId."));
         } else {
-            throw new RuntimeException("Either categoryId or categoryName is required");
+            throw new BadRequestException("Either categoryId or categoryName is required");
         }
 
         Equipment equipment = Equipment.builder()
@@ -89,6 +95,7 @@ public class EquipmentService {
                 .build();
 
         Equipment saved = equipmentRepository.save(equipment);
+        auditService.record(AuditAction.CREATE, "Equipment", saved.getEquipmentId(), Map.of("name", saved.getName()));
         log.info("[EQUIP_CREATE] {} '{}' added to dept {} by {}",
                 saved.getEquipmentId(), saved.getName(), dept.getCode(), createdBy);
         return mapToResponse(saved);
@@ -169,7 +176,7 @@ public class EquipmentService {
     @Transactional(readOnly = true)
     public List<EquipmentResponse> search(UUID departmentId, String keyword) {
         if (keyword == null || keyword.trim().length() < 2)
-            throw new RuntimeException("Search keyword must be at least 2 characters");
+            throw new BadRequestException("Search keyword must be at least 2 characters");
         return equipmentRepository.searchByDepartment(departmentId, keyword.trim())
                 .stream().map(this::mapToResponse).collect(Collectors.toList());
     }
@@ -177,7 +184,7 @@ public class EquipmentService {
     @Transactional(readOnly = true)
     public List<EquipmentResponse> searchGlobal(String keyword) {
         if (keyword == null || keyword.trim().length() < 2)
-            throw new RuntimeException("Search keyword must be at least 2 characters");
+            throw new BadRequestException("Search keyword must be at least 2 characters");
         return equipmentRepository.searchGlobal(keyword.trim())
                 .stream().map(this::mapToResponse).collect(Collectors.toList());
     }
@@ -206,19 +213,21 @@ public class EquipmentService {
         if (req.getSerialNumber() != null) {
             if (!req.getSerialNumber().equals(e.getSerialNumber())
                     && equipmentRepository.existsBySerialNumber(req.getSerialNumber())) {
-                throw new RuntimeException("Serial number '" + req.getSerialNumber() + "' already in use");
+                throw new BadRequestException("Serial number '" + req.getSerialNumber() + "' already in use");
             }
             e.setSerialNumber(req.getSerialNumber());
         }
         if (req.getCategoryId() != null) {
             EquipmentCategory cat = categoryRepository.findById(req.getCategoryId())
-                    .orElseThrow(() -> new RuntimeException("Category not found: " + req.getCategoryId()));
+                    .orElseThrow(() -> new ResourceNotFoundException("Category not found: " + req.getCategoryId()));
             e.setCategory(cat);
         }
         if (req.getType() != null) e.setType(req.getType());
         if (req.getTotalQuantity() != null) e.setTotalQuantity(req.getTotalQuantity());
 
         Equipment updated = equipmentRepository.save(e);
+        auditService.record(AuditAction.UPDATE, "Equipment", equipmentId, Map.of("name", updated.getName(),
+                "totalQuantity", String.valueOf(updated.getTotalQuantity())));
         log.info("[EQUIP_UPDATE] {} updated by {}", equipmentId, updatedBy);
         return mapToResponse(updated);
     }
@@ -233,10 +242,10 @@ public class EquipmentService {
         validateStatusTransition(e.getStatus(), req.getStatus(), e.getEquipmentId());
 
         if (req.getStatus() == Equipment.EquipmentStatus.MAINTENANCE && (req.getReason() == null || req.getReason().isBlank())) {
-            throw new RuntimeException("A reason is required when sending equipment to MAINTENANCE");
+            throw new BadRequestException("A reason is required when sending equipment to MAINTENANCE");
         }
         if (req.getStatus() == Equipment.EquipmentStatus.DAMAGED && (req.getReason() == null || req.getReason().isBlank())) {
-            throw new RuntimeException("A reason is required when marking equipment as DAMAGED");
+            throw new BadRequestException("A reason is required when marking equipment as DAMAGED");
         }
 
         Equipment.EquipmentStatus oldStatus = e.getStatus();
@@ -255,6 +264,7 @@ public class EquipmentService {
         }
 
         Equipment updated = equipmentRepository.save(e);
+        auditService.record(AuditAction.UPDATE, "Equipment", equipmentId, Map.of("from", oldStatus, "to", req.getStatus()));
         log.info("[EQUIP_STATUS] {} status {} -> {} by {}", equipmentId, oldStatus, req.getStatus(), updatedBy);
         return mapToResponse(updated);
     }
@@ -267,12 +277,17 @@ public class EquipmentService {
         Equipment e = findEquipment(equipmentId);
 
         if (e.getRetired()) {
-            throw new RuntimeException("Equipment '" + equipmentId + "' is already retired");
+            throw new BadRequestException("Equipment '" + equipmentId + "' is already retired");
         }
         if (e.getStatus() == Equipment.EquipmentStatus.INUSE
                 || e.getStatus() == Equipment.EquipmentStatus.RESERVED) {
-            throw new RuntimeException("Cannot retire equipment that is currently " + e.getStatus() +
+            throw new BadRequestException("Cannot retire equipment that is currently " + e.getStatus() +
                                        ". Update status first.");
+        }
+
+        int out = requestItemRepository.sumOutstandingQuantity(equipmentId);
+        if (out > 0) {
+            throw new BadRequestException("Cannot retire equipment while " + out + " unit(s) are still out");
         }
 
         e.setRetired(true);
@@ -280,6 +295,7 @@ public class EquipmentService {
         e.setConditionNotes("RETIRED: " + (reason != null ? reason : "No reason provided"));
 
         Equipment updated = equipmentRepository.save(e);
+        auditService.record(AuditAction.DELETE, "Equipment", equipmentId, Map.of("reason", String.valueOf(reason)));
         log.warn("[EQUIP_RETIRE] {} retired by {} — reason: {}", equipmentId, retiredBy, reason);
         return mapToResponse(updated);
     }
@@ -340,18 +356,18 @@ public class EquipmentService {
     // ────────────────────────────────────────────────────────────
     private Equipment findEquipment(UUID equipmentId) {
         return equipmentRepository.findById(equipmentId)
-                .orElseThrow(() -> new RuntimeException("Equipment not found: " + equipmentId));
+                .orElseThrow(() -> new ResourceNotFoundException("Equipment not found: " + equipmentId));
     }
 
     private void validateStatusTransition(Equipment.EquipmentStatus from,
                                           Equipment.EquipmentStatus to,
                                           UUID id) {
         if (from == Equipment.EquipmentStatus.ARCHIVED) {
-            throw new RuntimeException("Equipment " + id + " is ARCHIVED and cannot be updated");
+            throw new BadRequestException("Equipment " + id + " is ARCHIVED and cannot be updated");
         }
         if (from == Equipment.EquipmentStatus.INUSE && to != Equipment.EquipmentStatus.AVAILABLE
                 && to != Equipment.EquipmentStatus.DAMAGED && to != Equipment.EquipmentStatus.MAINTENANCE) {
-            throw new RuntimeException("IN_USE equipment can only transition to AVAILABLE, DAMAGED, or MAINTENANCE");
+            throw new BadRequestException("IN_USE equipment can only transition to AVAILABLE, DAMAGED, or MAINTENANCE");
         }
     }
 

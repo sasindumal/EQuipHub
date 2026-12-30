@@ -1,5 +1,9 @@
 package com.equiphub.api.service;
 
+import java.util.Map;
+import com.equiphub.api.model.AuditLog.AuditAction;
+import com.equiphub.api.exception.BadRequestException;
+import com.equiphub.api.exception.ResourceNotFoundException;
 import com.equiphub.api.dto.config.DepartmentConfigurationRequest;
 import com.equiphub.api.dto.config.DepartmentConfigurationResponse;
 import com.equiphub.api.model.Department;
@@ -23,6 +27,7 @@ public class DepartmentConfigurationService {
 
     private final DepartmentConfigurationRepository configRepository;
     private final DepartmentRepository              departmentRepository;
+    private final AuditService auditService;
 
     // ── System-wide defaults (used when no config is initialized) ──
     public static final int    DEFAULT_MAX_RETENTION_COURSEWORK      = 7;
@@ -43,7 +48,7 @@ public class DepartmentConfigurationService {
         Department dept = findDepartment(departmentId);
 
         if (configRepository.existsByDepartmentDepartmentId(departmentId)) {
-            throw new RuntimeException(
+            throw new BadRequestException(
                 "Configuration already exists for department '" + dept.getName() +
                 "'. Use PUT to update it."
             );
@@ -65,6 +70,7 @@ public class DepartmentConfigurationService {
                 .build();
 
         DepartmentConfiguration saved = configRepository.save(config);
+        auditService.record(AuditAction.CREATE, "DepartmentConfiguration", departmentId, Map.of());
         log.info("[CONFIG_INIT] Department '{}' initialized by {}", dept.getName(), createdBy);
         return mapToResponse(saved, false);
     }
@@ -72,6 +78,7 @@ public class DepartmentConfigurationService {
     // ─────────────────────────────────────────────────────────────
     //  GET by department ID (returns defaults if not initialized)
     // ─────────────────────────────────────────────────────────────
+    @Transactional(readOnly = true)
     public DepartmentConfigurationResponse getByDepartmentId(UUID departmentId) {
         Department dept = findDepartment(departmentId);
 
@@ -83,6 +90,7 @@ public class DepartmentConfigurationService {
     // ─────────────────────────────────────────────────────────────
     //  GET ALL — for system admin overview
     // ─────────────────────────────────────────────────────────────
+    @Transactional(readOnly = true)
     public List<DepartmentConfigurationResponse> getAllConfigurations() {
         return configRepository.findAll()
                 .stream()
@@ -103,7 +111,7 @@ public class DepartmentConfigurationService {
 
         DepartmentConfiguration config = configRepository
                 .findByDepartmentDepartmentId(departmentId)
-                .orElseThrow(() -> new RuntimeException(
+                .orElseThrow(() -> new BadRequestException(
                     "No configuration found for department '" + dept.getName() +
                     "'. Initialize it first with POST."
                 ));
@@ -131,6 +139,7 @@ public class DepartmentConfigurationService {
         config.setUpdatedAt(LocalDateTime.now());
 
         DepartmentConfiguration updated = configRepository.save(config);
+        auditService.record(AuditAction.UPDATE, "DepartmentConfiguration", departmentId, Map.of("requested", request));
         log.info("[CONFIG_UPDATE] Department '{}' config updated by {}", dept.getName(), updatedBy);
         return mapToResponse(updated, false);
     }
@@ -144,7 +153,7 @@ public class DepartmentConfigurationService {
 
         DepartmentConfiguration config = configRepository
                 .findByDepartmentDepartmentId(departmentId)
-                .orElseThrow(() -> new RuntimeException(
+                .orElseThrow(() -> new BadRequestException(
                     "No configuration found for department '" + dept.getName() + "'."
                 ));
 
@@ -161,6 +170,7 @@ public class DepartmentConfigurationService {
         config.setUpdatedAt(LocalDateTime.now());
 
         DepartmentConfiguration saved = configRepository.save(config);
+        auditService.record(AuditAction.UPDATE, "DepartmentConfiguration", departmentId, Map.of("reset", "defaults"));
         log.info("[CONFIG_RESET] Department '{}' config reset to defaults by {}", dept.getName(), resetBy);
         return mapToResponse(saved, false);
     }
@@ -170,7 +180,7 @@ public class DepartmentConfigurationService {
     // ─────────────────────────────────────────────────────────────
     private Department findDepartment(UUID departmentId) {
         return departmentRepository.findById(departmentId)
-                .orElseThrow(() -> new RuntimeException("Department not found: " + departmentId));
+                .orElseThrow(() -> new ResourceNotFoundException("Department not found: " + departmentId));
     }
 
     private DepartmentConfigurationResponse mapToResponse(DepartmentConfiguration config, boolean isDefault) {

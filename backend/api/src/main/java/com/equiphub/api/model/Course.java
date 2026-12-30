@@ -31,6 +31,11 @@ public class Course extends BaseEntity {
     @JoinColumn(name = "departmentid", nullable = false)
     private Department department;
 
+    /** Reviews this course's COURSEWORK requests. Null until one is assigned. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "lecturerid")
+    private User lecturer;
+
     @Column(name = "semesteroffered", nullable = false)
     private Integer semesterOffered;
 

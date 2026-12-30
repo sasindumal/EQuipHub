@@ -68,6 +68,27 @@ public class UserManagementController {
         return ResponseEntity.status(status).body(body);
     }
 
+    /** Department admins manage their own department's users and students who have no department yet. */
+    private boolean canManage(CustomUserDetails currentUser, UserResponse target) {
+        if (currentUser.getRole() == User.Role.SYSTEMADMIN) return true;
+        if (User.Role.SYSTEMADMIN.name().equals(target.getRole())) return false;
+        if (target.getDepartmentId() == null) return User.Role.STUDENT.name().equals(target.getRole());
+        return target.getDepartmentId().toString().equals(currentUser.getDepartmentId());
+    }
+
+    /** People see themselves and their own department; admins also see everyone they manage. */
+    private boolean canView(CustomUserDetails currentUser, UserResponse target) {
+        if (target.getUserId().equals(currentUser.getUserId())) return true;
+        if (currentUser.getRole() == User.Role.SYSTEMADMIN || currentUser.getRole() == User.Role.DEPARTMENTADMIN) {
+            return canManage(currentUser, target);
+        }
+        return target.getDepartmentId() != null && hasAccessToDepartment(currentUser, target.getDepartmentId());
+    }
+
+    private List<UserResponse> visibleTo(CustomUserDetails currentUser, List<UserResponse> users) {
+        return users.stream().filter(user -> canView(currentUser, user)).toList();
+    }
+
     private boolean hasAccessToDepartment(CustomUserDetails currentUser, UUID targetDeptId) {
         if (currentUser.getRole() == User.Role.SYSTEMADMIN) return true;
         if (currentUser.getDepartmentId() == null) return false;
@@ -84,6 +105,10 @@ public class UserManagementController {
     public ResponseEntity<Map<String, Object>> createStaff(
             @Valid @RequestBody CreateStaffRequest request,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
+
+        if (request.getRole() == User.Role.SYSTEMADMIN && currentUser.getRole() != User.Role.SYSTEMADMIN) {
+            return forbidden("Only a system admin can grant the SYSTEMADMIN role");
+        }
 
         if (currentUser.getRole() == User.Role.DEPARTMENTADMIN) {
             String callerDeptId = currentUser.getDepartmentId();
@@ -147,14 +172,14 @@ public class UserManagementController {
 
     @GetMapping("/search")
     @PreAuthorize("hasAnyRole('SYSTEMADMIN','DEPARTMENTADMIN','HEADOFDEPARTMENT','LECTURER')")
-    @Operation(summary = "Search users", description = "Searches by name or email. Min 2 characters.")
+    @Operation(summary = "Search users", description = "Searches by name or email. Min 2 characters. Limited to the caller's department, except for SYSTEMADMIN.")
     public ResponseEntity<Map<String, Object>> searchUsers(
             @RequestParam String keyword,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
         if (keyword == null || keyword.trim().length() < 2) {
             return badRequest("Search keyword must be at least 2 characters");
         }
-        List<UserResponse> results = userManagementService.searchUsers(keyword.trim());
+        List<UserResponse> results = visibleTo(currentUser, userManagementService.searchUsers(keyword.trim()));
         return ok(
             Map.of("results", results, "count", results.size(), "keyword", keyword.trim()),
             "Search completed successfully"
@@ -186,7 +211,7 @@ public class UserManagementController {
             return badRequest("Invalid role: '" + role + "'. Valid roles: " +
                               java.util.Arrays.toString(User.Role.values()));
         }
-        List<UserResponse> users = userManagementService.getUsersByRole(role.toUpperCase());
+        List<UserResponse> users = visibleTo(currentUser, userManagementService.getUsersByRole(role.toUpperCase()));
         return ok(
             Map.of("users", users, "count", users.size(), "role", role.toUpperCase()),
             "Users retrieved by role"
@@ -201,12 +226,8 @@ public class UserManagementController {
             @PathVariable UUID userId,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
         UserResponse target = userManagementService.getUserById(userId);
-        if (currentUser.getRole() == User.Role.DEPARTMENTADMIN ||
-            currentUser.getRole() == User.Role.HEADOFDEPARTMENT) {
-            if (target.getDepartmentId() != null &&
-                !target.getDepartmentId().toString().equals(currentUser.getDepartmentId())) {
-                return forbidden("You can only view users within your own department");
-            }
+        if (!canView(currentUser, target)) {
+            return forbidden("You can only view users within your own department");
         }
         return ok(target, "User retrieved successfully");
     }
@@ -218,12 +239,16 @@ public class UserManagementController {
             @PathVariable UUID userId,
             @Valid @RequestBody UpdateUserRequest request,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
-        if (currentUser.getRole() == User.Role.DEPARTMENTADMIN) {
-            UserResponse target = userManagementService.getUserById(userId);
-            if (target.getDepartmentId() != null &&
-                !target.getDepartmentId().toString().equals(currentUser.getDepartmentId())) {
-                return forbidden("You can only update users within your own department");
-            }
+        if (!canManage(currentUser, userManagementService.getUserById(userId))) {
+            return forbidden("You can only update users within your own department");
+        }
+        if (request.getRole() != null && request.getRole().toUserRole() == User.Role.SYSTEMADMIN
+                && currentUser.getRole() != User.Role.SYSTEMADMIN) {
+            return forbidden("Only a system admin can grant the SYSTEMADMIN role");
+        }
+        if (request.getDepartmentId() != null
+                && !hasAccessToDepartment(currentUser, UUID.fromString(request.getDepartmentId()))) {
+            return forbidden("You can only assign users to your own department");
         }
         UserResponse updated = userManagementService.updateUser(userId, request, currentUser.getUserId());
         log.info("[USER_UPDATE] userId={} by {}", userId, currentUser.getEmail());
@@ -239,12 +264,8 @@ public class UserManagementController {
         if (userId.equals(currentUser.getUserId())) {
             return badRequest("You cannot suspend your own account");
         }
-        if (currentUser.getRole() == User.Role.DEPARTMENTADMIN) {
-            UserResponse target = userManagementService.getUserById(userId);
-            if (target.getDepartmentId() != null &&
-                !target.getDepartmentId().toString().equals(currentUser.getDepartmentId())) {
-                return forbidden("You can only suspend users within your own department");
-            }
+        if (!canManage(currentUser, userManagementService.getUserById(userId))) {
+            return forbidden("You can only suspend users within your own department");
         }
         UserResponse suspended = userManagementService.suspendUser(userId, currentUser.getUserId());
         log.info("[USER_SUSPEND] userId={} by {}", userId, currentUser.getEmail());
@@ -257,12 +278,8 @@ public class UserManagementController {
     public ResponseEntity<Map<String, Object>> activateUser(
             @PathVariable UUID userId,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
-        if (currentUser.getRole() == User.Role.DEPARTMENTADMIN) {
-            UserResponse target = userManagementService.getUserById(userId);
-            if (target.getDepartmentId() != null &&
-                !target.getDepartmentId().toString().equals(currentUser.getDepartmentId())) {
-                return forbidden("You can only activate users within your own department");
-            }
+        if (!canManage(currentUser, userManagementService.getUserById(userId))) {
+            return forbidden("You can only activate users within your own department");
         }
         UserResponse activated = userManagementService.activateUser(userId, currentUser.getUserId());
         log.info("[USER_ACTIVATE] userId={} by {}", userId, currentUser.getEmail());
@@ -276,12 +293,8 @@ public class UserManagementController {
             @PathVariable UUID userId,
             @Valid @RequestBody ResetPasswordRequest request,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
-        if (currentUser.getRole() == User.Role.DEPARTMENTADMIN) {
-            UserResponse target = userManagementService.getUserById(userId);
-            if (target.getDepartmentId() != null &&
-                !target.getDepartmentId().toString().equals(currentUser.getDepartmentId())) {
-                return forbidden("You can only reset passwords for users in your own department");
-            }
+        if (!canManage(currentUser, userManagementService.getUserById(userId))) {
+            return forbidden("You can only reset passwords for users in your own department");
         }
         userManagementService.resetPassword(userId, request.getNewPassword(), currentUser.getUserId());
         log.info("[PASSWORD_RESET] userId={} by {}", userId, currentUser.getEmail());

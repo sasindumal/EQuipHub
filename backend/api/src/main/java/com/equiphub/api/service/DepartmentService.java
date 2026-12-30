@@ -1,5 +1,9 @@
 package com.equiphub.api.service;
 
+import java.util.Map;
+import com.equiphub.api.model.AuditLog.AuditAction;
+import com.equiphub.api.exception.BadRequestException;
+import com.equiphub.api.exception.ResourceNotFoundException;
 import com.equiphub.api.dto.department.CreateDepartmentRequest;
 import com.equiphub.api.dto.department.DepartmentResponse;
 import com.equiphub.api.dto.department.UpdateDepartmentRequest;
@@ -26,6 +30,7 @@ public class DepartmentService {
 
     private final DepartmentRepository departmentRepository;
     private final UserRepository userRepository;
+    private final AuditService auditService;
 
     // ─── CREATE ──────────────────────────────────────────────────────────────
 
@@ -33,10 +38,10 @@ public class DepartmentService {
     public DepartmentResponse createDepartment(CreateDepartmentRequest req, UUID createdBy) {
 
         if (departmentRepository.existsByCode(req.getCode())) {
-            throw new RuntimeException("Department code '" + req.getCode() + "' already exists");
+            throw new BadRequestException("Department code '" + req.getCode() + "' already exists");
         }
         if (departmentRepository.existsByName(req.getName())) {
-            throw new RuntimeException("Department name '" + req.getName() + "' already exists");
+            throw new BadRequestException("Department name '" + req.getName() + "' already exists");
         }
 
         Department dept = Department.builder()
@@ -48,6 +53,7 @@ public class DepartmentService {
                 .build();
 
         Department saved = departmentRepository.save(dept);
+        auditService.record(AuditAction.CREATE, "Department", saved.getDepartmentId(), Map.of("code", saved.getCode()));
         log.info("Department created: {} ({}) by {}", saved.getName(), saved.getCode(), createdBy);
         return mapToResponse(saved);
     }
@@ -70,7 +76,7 @@ public class DepartmentService {
 
     public DepartmentResponse getDepartmentById(UUID departmentId) {
         Department dept = departmentRepository.findById(departmentId)
-                .orElseThrow(() -> new RuntimeException("Department not found: " + departmentId));
+                .orElseThrow(() -> new ResourceNotFoundException("Department not found: " + departmentId));
         return mapToResponse(dept);
     }
 
@@ -79,7 +85,7 @@ public class DepartmentService {
     @Transactional
     public DepartmentResponse updateDepartment(UUID departmentId, UpdateDepartmentRequest req, UUID updatedBy) {
         Department dept = departmentRepository.findById(departmentId)
-                .orElseThrow(() -> new RuntimeException("Department not found: " + departmentId));
+                .orElseThrow(() -> new ResourceNotFoundException("Department not found: " + departmentId));
 
         if (req.getName() != null)        dept.setName(req.getName());
         if (req.getDescription() != null) dept.setDescription(req.getDescription());
@@ -89,9 +95,9 @@ public class DepartmentService {
         if (req.getHodId() != null) {
             UUID hodId = UUID.fromString(req.getHodId());
             User hod = userRepository.findById(hodId)
-                    .orElseThrow(() -> new RuntimeException("HOD user not found: " + hodId));
+                    .orElseThrow(() -> new ResourceNotFoundException("HOD user not found: " + hodId));
             if (hod.getRole() != User.Role.HEADOFDEPARTMENT) {
-                throw new RuntimeException("User is not a HEAD OF DEPARTMENT");
+                throw new BadRequestException("User is not a HEAD OF DEPARTMENT");
             }
             dept.setHodId(hodId);
             hod.setDepartment(dept);
@@ -102,9 +108,9 @@ public class DepartmentService {
         if (req.getAdminId() != null) {
             UUID adminId = UUID.fromString(req.getAdminId());
             User admin = userRepository.findById(adminId)
-                    .orElseThrow(() -> new RuntimeException("Admin user not found: " + adminId));
+                    .orElseThrow(() -> new ResourceNotFoundException("Admin user not found: " + adminId));
             if (admin.getRole() != User.Role.DEPARTMENTADMIN) {
-                throw new RuntimeException("User is not a DEPARTMENT ADMIN");
+                throw new BadRequestException("User is not a DEPARTMENT ADMIN");
             }
             dept.setAdminId(adminId);
             admin.setDepartment(dept);
@@ -112,6 +118,8 @@ public class DepartmentService {
         }
 
         Department updated = departmentRepository.save(dept);
+        auditService.record(AuditAction.UPDATE, "Department", departmentId, Map.of("name", updated.getName(),
+                "hodId", String.valueOf(updated.getHodId()), "adminId", String.valueOf(updated.getAdminId())));
         log.info("Department updated: {} by {}", updated.getCode(), updatedBy);
         return mapToResponse(updated);
     }
@@ -121,20 +129,21 @@ public class DepartmentService {
     @Transactional
     public void deactivateDepartment(UUID departmentId, UUID deactivatedBy) {
         Department dept = departmentRepository.findById(departmentId)
-                .orElseThrow(() -> new RuntimeException("Department not found: " + departmentId));
+                .orElseThrow(() -> new ResourceNotFoundException("Department not found: " + departmentId));
 
         // Check no active staff/students
         List<User> activeUsers = userRepository.findByDepartmentDepartmentIdAndStatus(
             departmentId, User.Status.ACTIVE
         );
         if (!activeUsers.isEmpty()) {
-            throw new RuntimeException(
+            throw new BadRequestException(
                 "Cannot deactivate department with " + activeUsers.size() + " active users. Reassign them first."
             );
         }
 
         dept.setIsActive(false);
         departmentRepository.save(dept);
+        auditService.record(AuditAction.DELETE, "Department", departmentId, Map.of("active", false));
         log.info("Department deactivated: {} by {}", dept.getCode(), deactivatedBy);
     }
 

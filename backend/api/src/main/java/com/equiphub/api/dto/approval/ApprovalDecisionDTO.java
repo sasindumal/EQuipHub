@@ -1,5 +1,7 @@
 package com.equiphub.api.dto.approval;
 
+import jakarta.validation.constraints.Min;
+import jakarta.validation.Valid;
 import com.equiphub.api.model.RequestApproval;
 import jakarta.validation.constraints.NotNull;
 import lombok.*;
@@ -19,6 +21,7 @@ public class ApprovalDecisionDTO {
     private String comments;
 
     // Optional: if approver wants to modify quantities
+    @Valid
     private java.util.List<ItemQuantityModification> itemModifications;
 
     @Getter
@@ -26,7 +29,11 @@ public class ApprovalDecisionDTO {
     @NoArgsConstructor
     @AllArgsConstructor
     public static class ItemQuantityModification {
+        @NotNull(message = "Request item ID is required")
         private Integer requestItemId;
+
+        @NotNull(message = "Approved quantity is required")
+        @Min(value = 0, message = "Approved quantity cannot be negative")
         private Integer approvedQuantity;
     }
 }

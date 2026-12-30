@@ -1,0 +1,29 @@
+# Repository variables: PROD_API_URL, and PROD_DEPLOY_ENABLED=true once the server is ready.
+# Repository secrets:   PROD_SSH_HOST, PROD_SSH_USER, PROD_SSH_KEY, PROD_SSH_PORT, PROD_APP_DIR.
+name: Deploy to Production
+
+on:
+  push:
+    branches: [ main ]
+
+concurrency:
+  group: deploy-main
+
+jobs:
+  release:
+    name: Release
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      tag: latest
+      sha-prefix: ''
+      api-url: ${{ vars.PROD_API_URL || 'http://localhost:8080/api/v1' }}
+      deploy: ${{ vars.PROD_DEPLOY_ENABLED == 'true' }}
+    secrets:
+      SSH_HOST: ${{ secrets.PROD_SSH_HOST }}
+      SSH_USER: ${{ secrets.PROD_SSH_USER }}
+      SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
+      SSH_PORT: ${{ secrets.PROD_SSH_PORT }}
+      APP_DIR: ${{ secrets.PROD_APP_DIR }}

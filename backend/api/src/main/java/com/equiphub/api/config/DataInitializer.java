@@ -1,4 +1,5 @@
 package com.equiphub.api.config;
+import org.springframework.beans.factory.annotation.Value;
 import com.equiphub.api.model.User;
 import com.equiphub.api.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
@@ -8,6 +9,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;    
 
 
+/** Creates the first system admin from app.first-admin.*; does nothing when that is not configured. */
 @Component
 @RequiredArgsConstructor
 @Slf4j
@@ -16,12 +18,20 @@ public class DataInitializer implements CommandLineRunner {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
 
+    @Value("${app.first-admin.email:}")
+    private String email;
+    @Value("${app.first-admin.password:}")
+    private String password;
+
     @Override
     public void run(String... args) {
-        if (!userRepository.existsByEmail("admin@equiphub.test")) {
+        if (email.isBlank() || password.isBlank()) {
+            return;
+        }
+        if (!userRepository.existsByEmail(email)) {
             User admin = User.builder()
-                .email("admin@equiphub.test")
-                .passwordHash(passwordEncoder.encode("Admin@1234"))
+                .email(email)
+                .passwordHash(passwordEncoder.encode(password))
                 .firstName("System")
                 .lastName("Admin")
                 .role(User.Role.SYSTEMADMIN)
@@ -29,7 +39,7 @@ public class DataInitializer implements CommandLineRunner {
                 .emailVerified(true)
                 .build();
             userRepository.save(admin);
-            log.info("✅ Default admin created: admin@equiphub.test / Admin@1234");
+            log.info("✅ First system admin created: {}", email);
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.equiphub.api.controller;
 
+import com.equiphub.api.exception.BadRequestException;
 import com.equiphub.api.dto.equipment.*;
 import com.equiphub.api.model.Equipment;
 import com.equiphub.api.model.User;
@@ -68,7 +69,7 @@ public class EquipmentController {
 
     private UUID callerDeptId(CustomUserDetails user) {
         if (user.getDepartmentId() == null)
-            throw new RuntimeException("Your account has no department assigned");
+            throw new BadRequestException("Your account has no department assigned");
         return UUID.fromString(user.getDepartmentId());
     }
 

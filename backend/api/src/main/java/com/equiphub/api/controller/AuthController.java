@@ -1,8 +1,19 @@
 package com.equiphub.api.controller;
 
+import org.springframework.security.authentication.AccountStatusException;
+import jakarta.servlet.http.HttpServletRequest;
+import com.equiphub.api.service.PasswordResetService;
+import com.equiphub.api.service.AuditService;
+import com.equiphub.api.security.AuthRateLimits;
+import com.equiphub.api.model.AuditLog.AuditAction;
+import com.equiphub.api.dto.auth.ResetForgottenPasswordRequest;
+import com.equiphub.api.dto.auth.ForgotPasswordRequest;
+import org.springframework.security.authentication.CredentialsExpiredException;
+import io.jsonwebtoken.Claims;
 import com.equiphub.api.dto.auth.AuthResponse;
 import com.equiphub.api.dto.auth.LoginRequest;
 import com.equiphub.api.dto.auth.RegisterRequest;
+import com.equiphub.api.dto.auth.ResendCodeRequest;
 import com.equiphub.api.dto.auth.VerifyEmailRequest;
 import com.equiphub.api.model.User;
 import com.equiphub.api.repository.UserRepository;
@@ -43,6 +54,9 @@ public class AuthController {
     private final PasswordEncoder passwordEncoder;
     private final JwtUtils jwtUtils;
     private final EmailVerificationService emailVerificationService;
+    private final PasswordResetService passwordResetService;
+    private final AuditService auditService;
+    private final AuthRateLimits rateLimits;
 
     // University email pattern: 20xxExxx@eng.jfn.ac.lk
     private static final Pattern UNIVERSITY_EMAIL_PATTERN = 
@@ -54,7 +68,9 @@ public class AuthController {
     description = "Self-registration for students only. University email required."
 )
     public ResponseEntity<Map<String, Object>> register(
-            @Valid @RequestBody RegisterRequest registerRequest) {
+            @Valid @RequestBody RegisterRequest registerRequest,
+            HttpServletRequest httpRequest) {
+        rateLimits.beforeAccountRequest(httpRequest.getRemoteAddr());
         try {
             log.info("Registration attempt for email: {}", registerRequest.getEmail());
 
@@ -95,6 +111,8 @@ public class AuthController {
             user.setIndexNumber(registerRequest.getIndexNumber().toUpperCase());
 
             userRepository.save(user);
+            auditService.recordAs(user.getUserId(), AuditAction.CREATE, "User", user.getUserId(),
+                Map.of("role", "STUDENT"));
 
             // 5. Send verification email
             emailVerificationService.generateAndSendVerificationCode(user);
@@ -113,7 +131,7 @@ public class AuthController {
             log.error("Registration failed: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of(
                 "error", "Registration failed",
-                "message", e.getMessage()
+                "message", "Something went wrong. Please try again."
             ));
         }
     }
@@ -121,99 +139,88 @@ public class AuthController {
 
     @PostMapping("/verify-email")
     @Operation(summary = "Verify email", description = "Verify email with 6-digit code")
-    public ResponseEntity<?> verifyEmail(@Valid @RequestBody VerifyEmailRequest request) {
-        try {
-            log.info("Email verification attempt for: {}", request.getEmail());
+    public ResponseEntity<?> verifyEmail(@Valid @RequestBody VerifyEmailRequest request,
+                                         HttpServletRequest httpRequest) {
+        rateLimits.beforeAccountRequest(httpRequest.getRemoteAddr());
 
-            User user = userRepository.findByEmail(request.getEmail())
-                .orElseThrow(() -> new RuntimeException("User not found"));
-
-            if (user.getEmailVerified()) {
-                return ResponseEntity.ok(Map.of(
-                    "message", "Email already verified",
-                    "verified", true
-                ));
-            }
-
-            boolean verified = emailVerificationService.verifyCode(user, request.getCode());
-
-            if (verified) {
-                log.info("Email verified successfully for: {}", request.getEmail());
-                return ResponseEntity.ok(Map.of(
-                    "message", "Email verified successfully! You can now login.",
-                    "verified", true
-                ));
-            } else {
-                return ResponseEntity.badRequest().body(Map.of(
-                    "error", "Verification failed",
-                    "message", "Invalid or expired verification code. Please request a new code."
-                ));
-            }
-
-        } catch (Exception e) {
-            log.error("Email verification failed: {}", e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(Map.of("error", "Verification failed", "message", e.getMessage()));
+        // One answer for every failure: a different one would reveal which accounts exist
+        boolean verified = userRepository.findByEmail(request.getEmail())
+            .filter(user -> !user.getEmailVerified())
+            .map(user -> emailVerificationService.verifyCode(user, request.getCode()))
+            .orElse(false);
+        if (!verified) {
+            return ResponseEntity.badRequest().body(Map.of(
+                "error", "Verification failed",
+                "message", "Invalid or expired verification code. Request a new code, or log in if you have already verified."
+            ));
         }
+        log.info("Email verified successfully for: {}", request.getEmail());
+        return ResponseEntity.ok(Map.of(
+            "message", "Email verified successfully! You can now login.",
+            "verified", true
+        ));
     }
 
     @PostMapping("/resend-code")
-    @Operation(summary = "Resend verification code", description = "Resend email verification code")
-    public ResponseEntity<?> resendVerificationCode(@RequestParam String email) {
-        try {
-            log.info("Resend verification code request for: {}", email);
-
-            User user = userRepository.findByEmail(email)
-                .orElseThrow(() -> new RuntimeException("User not found"));
-
-            if (user.getEmailVerified()) {
-                return ResponseEntity.badRequest().body(Map.of(
-                    "error", "Already verified",
-                    "message", "Email is already verified"
-                ));
-            }
-
-            emailVerificationService.resendVerificationCode(user);
-
-            return ResponseEntity.ok(Map.of(
-                "message", "Verification code sent successfully! Check your email.",
-                "email", email
-            ));
-
-        } catch (RuntimeException e) {
+    @Operation(summary = "Resend verification code",
+        description = "Always succeeds, so that it does not reveal which accounts exist. " +
+                      "At most one code is sent every 2 minutes.")
+    public ResponseEntity<?> resendVerificationCode(
+            @RequestParam(name = "email", required = false) String emailParam,
+            @RequestBody(required = false) ResendCodeRequest body,
+            HttpServletRequest httpRequest) {
+        String email = body != null && body.getEmail() != null ? body.getEmail() : emailParam;
+        if (email == null || email.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of(
                 "error", "Failed to resend code",
-                "message", e.getMessage()
+                "message", "Email is required"
             ));
-        } catch (Exception e) {
-            log.error("Failed to resend verification code: {}", e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(Map.of("error", "Server error", "message", e.getMessage()));
         }
+        rateLimits.beforeAccountRequest(httpRequest.getRemoteAddr());
+
+        userRepository.findByEmail(email)
+            .filter(user -> !user.getEmailVerified())
+            .ifPresent(emailVerificationService::resendVerificationCode);
+        return ResponseEntity.ok(Map.of(
+            "message", "If this account still needs verifying, a code is on its way. " +
+                       "Wait 2 minutes before asking for another one.",
+            "email", email
+        ));
     }
 
-    
+    @PostMapping("/forgot-password")
+    @Operation(summary = "Email a password reset link",
+        description = "Always succeeds, so that it does not reveal which accounts exist. The link lasts 1 hour.")
+    public ResponseEntity<?> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request,
+                                            HttpServletRequest httpRequest) {
+        rateLimits.beforeAccountRequest(httpRequest.getRemoteAddr());
+        if (rateLimits.mayEmailResetLink(request.getEmail())) {
+            passwordResetService.emailResetLink(request.getEmail());
+        }
+        return ResponseEntity.ok(Map.of(
+            "message", "If an account uses this email, a reset link is on its way. It works for 1 hour."
+        ));
+    }
+
+    @PostMapping("/reset-password")
+    @Operation(summary = "Set a new password", description = "Uses the token from the emailed link. Ends all sessions.")
+    public ResponseEntity<?> resetPassword(@Valid @RequestBody ResetForgottenPasswordRequest request,
+                                           HttpServletRequest httpRequest) {
+        String address = httpRequest.getRemoteAddr();
+        rateLimits.beforeAccountRequest(address);
+        String email = passwordResetService.resetPassword(request.getToken(), request.getNewPassword());
+        rateLimits.passwordReset(email, address);
+        return ResponseEntity.ok(Map.of("message", "Password changed. You can now log in."));
+    }
 
     @PostMapping("/login")
     @Operation(summary = "User login", description = "Authenticate user and return JWT token")
-    public ResponseEntity<?> login(@Valid @RequestBody LoginRequest loginRequest) {
+    public ResponseEntity<?> login(@Valid @RequestBody LoginRequest loginRequest, HttpServletRequest httpRequest) {
+        String address = httpRequest.getRemoteAddr();
+        rateLimits.beforeLogin(loginRequest.getEmail(), address);
         try {
             log.info("Login attempt for user: {}", loginRequest.getEmail());
 
-            // Check if user exists and is verified
-            User user = userRepository.findByEmail(loginRequest.getEmail())
-                .orElseThrow(() -> new RuntimeException("Invalid email or password"));
-
-            // Check if email is verified (PRODUCTION MODE)
-            // Uncomment in production after testing
-            
-            // if (!user.getEmailVerified()) {
-            //     return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
-            //         "error", "Email not verified",
-            //         "message", "Please verify your email before logging in",
-            //         "email", user.getEmail()
-            //     ));
-            // }
             // Authenticate user
             Authentication authentication = authenticationManager.authenticate(
                 new UsernamePasswordAuthenticationToken(
@@ -222,13 +229,22 @@ public class AuthController {
                 )
             );
 
+            CustomUserDetails userDetails = (CustomUserDetails) authentication.getPrincipal();
+            rateLimits.loginSucceeded(loginRequest.getEmail(), address);
+
+            if (!userDetails.isEmailVerified()) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
+                    "error", "Email not verified",
+                    "message", "Please verify your email before logging in",
+                    "email", userDetails.getEmail()
+                ));
+            }
+
             SecurityContextHolder.getContext().setAuthentication(authentication);
 
             // Generate JWT token
             String jwt = jwtUtils.generateToken(authentication);
-
-            // Get user details
-            CustomUserDetails userDetails = (CustomUserDetails) authentication.getPrincipal();
+            User user = userRepository.findById(userDetails.getUserId()).orElseThrow();
 
             log.info("User {} logged in successfully", loginRequest.getEmail());
 
@@ -241,11 +257,14 @@ public class AuthController {
             response.setFirstName(userDetails.getFirstName());
             response.setLastName(userDetails.getLastName());
             response.setRole(userDetails.getRole().name());
+            response.setDepartmentId(userDetails.getDepartmentId());
+            response.setIndexNumber(user.getIndexNumber());
+            response.setStatus(userDetails.getStatus().name());
             response.setExpiresIn(jwtUtils.getExpirationDateFromToken(jwt));
 
             return ResponseEntity.ok(response);
 
-        } catch (DisabledException e) {
+        } catch (AccountStatusException e) {
             log.error("Account disabled for user: {}", loginRequest.getEmail());
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
                 "error", "Account disabled",
@@ -322,13 +341,14 @@ public class AuthController {
 
     @PostMapping("/refresh")
     @Operation(summary = "Refresh JWT token", 
-    description = "Generate new JWT token from valid token. Pass token in Authorization header.")
+    description = "Exchange a token for a new one. Accepts an expired token within the refresh window. " +
+                  "Pass token in Authorization header.")
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<?> refreshToken(@RequestHeader(value = "Authorization", required = false) String authHeader) {
         try {
             String token = jwtUtils.extractTokenFromHeader(authHeader);
 
-            if (token == null || !jwtUtils.validateToken(token)) {
+            if (token == null) {
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(Map.of(
                     "error", "Missing Authorization Header",
@@ -337,15 +357,17 @@ public class AuthController {
                 ));
             }
 
-            String email = jwtUtils.getEmailFromToken(token);
-            String role = jwtUtils.getRoleFromToken(token);
+            // Reload the user so a suspension or role change takes effect on refresh
+            Claims claims = jwtUtils.getRefreshableClaims(token);
+            CustomUserDetails user = userRepository.findById(UUID.fromString(claims.get("userId", String.class)))
+                .map(CustomUserDetails::build)
+                .filter(CustomUserDetails::isEnabled)
+                .orElseThrow(() -> new DisabledException("Account is not active"));
+            if (!jwtUtils.matchesCurrentPassword(claims, user)) {
+                throw new CredentialsExpiredException("Password changed since login");
+            }
 
-            // Generate new token
-            String newToken = jwtUtils.generateTokenFromUserDetails(
-                jwtUtils.getUserIdFromToken(token),
-                email,
-                role
-            );
+            String newToken = jwtUtils.generateToken(user, jwtUtils.getSessionStart(claims));
 
             Map<String, Object> response = new HashMap<>();
             response.put("token", newToken);

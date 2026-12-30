@@ -17,6 +17,8 @@ public class CourseResponseDTO {
     private UUID departmentId;
     private String departmentName;
     private String departmentCode;
+    private UUID lecturerId;
+    private String lecturerName;
     private Integer semesterOffered;
     private Double credits;
     private Boolean labRequired;

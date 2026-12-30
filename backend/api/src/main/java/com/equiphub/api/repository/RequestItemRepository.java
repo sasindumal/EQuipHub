@@ -33,6 +33,11 @@ public interface RequestItemRepository extends JpaRepository<RequestItem, Intege
            "AND ri.status IN ('PENDING', 'APPROVED', 'ISSUED')")
     List<RequestItem> findActiveByEquipment(@Param("equipmentId") UUID equipmentId);
 
+    /** Units of this equipment handed out and not yet back, across all requests. */
+    @Query("SELECT COALESCE(SUM(ri.quantityIssued - COALESCE(ri.quantityReturned, 0)), 0) FROM RequestItem ri " +
+           "WHERE ri.equipment.equipmentId = :equipmentId AND ri.status = 'ISSUED'")
+    int sumOutstandingQuantity(@Param("equipmentId") UUID equipmentId);
+
     void deleteByRequestRequestId(String requestId);
 
     @Query("SELECT ri FROM RequestItem ri JOIN FETCH ri.equipment " +

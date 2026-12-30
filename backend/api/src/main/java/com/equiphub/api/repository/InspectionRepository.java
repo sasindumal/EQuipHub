@@ -67,7 +67,7 @@ public interface InspectionRepository extends JpaRepository<Inspection, Integer>
            "JOIN ri.equipment e " +
            "WHERE e.department.departmentId = :departmentId " +
            "AND i.conditionAfter IS NOT NULL")
-    Object[] avgConditionScoresForDepartment(@Param("departmentId") UUID departmentId);
+    List<Object[]> avgConditionScoresForDepartment(@Param("departmentId") UUID departmentId);
 
     // ── Unacknowledged inspections (student didn't sign) ────────
 @Query("SELECT i FROM Inspection i WHERE i.inspectionType = :type " +

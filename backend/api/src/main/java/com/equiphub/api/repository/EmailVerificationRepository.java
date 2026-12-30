@@ -1,5 +1,7 @@
 package com.equiphub.api.repository;
 
+import org.springframework.data.jpa.repository.Lock;
+import jakarta.persistence.LockModeType;
 import com.equiphub.api.model.EmailVerification;
 import com.equiphub.api.model.User;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -17,6 +19,8 @@ public interface EmailVerificationRepository extends JpaRepository<EmailVerifica
         String verificationCode
     );
     
+    /** Locks the code, so that simultaneous guesses are all counted. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<EmailVerification> findTopByUserAndVerifiedFalseOrderByCreatedAtDesc(User user);
     
     void deleteByExpiresAtBeforeAndVerifiedFalse(LocalDateTime dateTime);

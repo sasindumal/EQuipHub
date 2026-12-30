@@ -1,0 +1,29 @@
+# Repository variables: DEV_API_URL, and DEV_DEPLOY_ENABLED=true once the server is ready.
+# Repository secrets:   DEV_SSH_HOST, DEV_SSH_USER, DEV_SSH_KEY, DEV_SSH_PORT, DEV_APP_DIR.
+name: Deploy to Development
+
+on:
+  push:
+    branches: [ dev ]
+
+concurrency:
+  group: deploy-dev
+
+jobs:
+  release:
+    name: Release
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      tag: dev
+      sha-prefix: 'dev-'
+      api-url: ${{ vars.DEV_API_URL || 'http://localhost:8080/api/v1' }}
+      deploy: ${{ vars.DEV_DEPLOY_ENABLED == 'true' }}
+    secrets:
+      SSH_HOST: ${{ secrets.DEV_SSH_HOST }}
+      SSH_USER: ${{ secrets.DEV_SSH_USER }}
+      SSH_KEY: ${{ secrets.DEV_SSH_KEY }}
+      SSH_PORT: ${{ secrets.DEV_SSH_PORT }}
+      APP_DIR: ${{ secrets.DEV_APP_DIR }}

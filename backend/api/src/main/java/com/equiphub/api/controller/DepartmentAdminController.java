@@ -1,5 +1,7 @@
 package com.equiphub.api.controller;
 
+import org.springframework.security.access.AccessDeniedException;
+import com.equiphub.api.exception.BadRequestException;
 import com.equiphub.api.dto.config.DepartmentConfigurationRequest;
 import com.equiphub.api.dto.config.DepartmentConfigurationResponse;
 import com.equiphub.api.dto.department.DepartmentResponse;
@@ -66,10 +68,10 @@ public class DepartmentAdminController {
     // ─────────────────────────────────────────────────────────────
     private UUID getCallerDepartmentId(CustomUserDetails currentUser) {
         if (currentUser.getRole() == User.Role.SYSTEMADMIN) {
-            throw new IllegalStateException("SYSTEMADMIN should use /api/v1/admin endpoints");
+            throw new BadRequestException("SYSTEMADMIN should use /api/v1/admin endpoints");
         }
         if (currentUser.getDepartmentId() == null) {
-            throw new RuntimeException("Your account has no department assigned. Contact SYSTEMADMIN.");
+            throw new BadRequestException("Your account has no department assigned. Contact SYSTEMADMIN.");
         }
         return UUID.fromString(currentUser.getDepartmentId());
     }
@@ -97,6 +99,11 @@ public class DepartmentAdminController {
     public ResponseEntity<Map<String, Object>> updateMyDepartment(
             @Valid @RequestBody UpdateDepartmentRequest request,
             @AuthenticationPrincipal CustomUserDetails currentUser) {
+
+        if (currentUser.getRole() != User.Role.SYSTEMADMIN && (request.getHodId() != null
+                || request.getAdminId() != null || request.getIsActive() != null)) {
+            throw new AccessDeniedException("Only a system admin can change the HOD, admin or active state");
+        }
 
         UUID deptId = getCallerDepartmentId(currentUser);
         DepartmentResponse updated = departmentService.updateDepartment(

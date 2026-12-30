@@ -1,5 +1,6 @@
 package com.equiphub.api.dto.inspection;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import lombok.*;
 
@@ -16,6 +17,7 @@ public class ReturnInspectionDTO {
     private String requestId;
 
     @NotEmpty(message = "At least one item inspection is required")
+    @Valid
     private List<ItemReturnInspection> items;
 
     private String overallNotes;
@@ -30,8 +32,9 @@ public class ReturnInspectionDTO {
         @NotNull(message = "Request item ID is required")
         private Integer requestItemId;
 
+        /** Units handed back on this visit. Record a lost unit as returned with damage level 5. */
         @NotNull(message = "Quantity returned is required")
-        @Min(value = 0, message = "Quantity must be ≥ 0")
+        @Min(value = 1, message = "Must return at least 1")
         private Integer quantityReturned;
 
         @NotNull(message = "Condition after is required")
